@@ -1,0 +1,56 @@
+# environment.yml
+name: mh
+channels:
+  - conda-forge
+dependencies:
+  - python=3.13
+
+  # numerics / stats
+  - numpy
+  - pandas
+  - scipy
+  - scikit-learn
+  - statsmodels
+
+  # geospatial vector
+  - geopandas
+  - shapely
+  - pyproj
+  - pyogrio
+  - mapclassify
+  - folium
+  - cartopy
+  - utm
+
+  # geospatial raster / arrays
+  - rasterio
+  - gdal
+  - xarray
+  - netcdf4
+  - cftime
+
+  # mesh / graph
+  - meshpy
+  - metis
+  - pymetis
+  - networkx
+
+  # plotting
+  - matplotlib
+  - seaborn
+  - pillow
+
+  # io / utils
+  - requests
+  - tqdm
+  - jinja2
+  - click
+  - joblib
+  - dill
+
+  # dev
+  - pytest
+
+  - pip
+  - pip:
+      - -e .

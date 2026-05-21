@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+*.egg
+
+# Environments
+.env
+.venv/
+env/
+
+# Data — raw inputs, processed outputs, hotspots
+data/
+osm_latest/
+
+# Figures and logs
+figures/
+logs/
+
+# Notebooks
+*.ipynb
+.ipynb_checkpoints/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# figures
+figures/
+papers/
+overleaf-doc/
+tmp
+*.log
+graphics
+
