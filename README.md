@@ -74,6 +74,20 @@ Key outputs:
 
 ---
 
+## Derived data archive
+
+The processed and derived datasets required to reproduce all figures are archived on Zenodo:
+
+> Bor, D. K., Oughton, E. J., & Weigel, R. (2026). *A Comparative Multi-Hazard Risk Assessment of the US High-Voltage Transmission Network* [Data set]. Zenodo. https://doi.org/10.5281/zenodo.20331026
+
+Download and unpack into the repo root before running `run_viz.py`:
+
+```bash
+tar --zstd -xf multi_hazard_data.tar.zst
+```
+
+---
+
 ## Data dependencies
 
 ### C-SWIM
@@ -108,6 +122,16 @@ If you use this code, please cite the companion paper (forthcoming) and the upst
 ### BibTeX
 
 ```bibtex
+@misc{oughton_2026_20331026,
+  author    = {Bor, Dennies K. and Oughton, Edward J. and Weigel, Robert},
+  title     = {A Comparative Multi-Hazard Risk Assessment of the {US} High-Voltage Transmission Network},
+  month     = may,
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.20331026},
+  url       = {https://doi.org/10.5281/zenodo.20331026},
+}
+
 @misc{cswim_zenodo_2026,
   title     = {C-{SWIM}: Coupled Space Weather Impact Model},
   author    = {Bor, Dennies K. and Oughton, Edward J. and Weigel, Robert S. and Gaunt, C. Trevor},
