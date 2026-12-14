@@ -215,8 +215,8 @@ def _framework_panel(ax: Axes) -> None:
         COLORS[name] for name in ("gray", "blue", "green", "vermillion")
     )
     for x, title, body in (
-        (0.015, "1  Inputs", "Hazard intensities\nExceedance curves and rates\nTransmission assets"),
-        (0.365, "2  Exposure", "Sample hazard intensity\nAggregate nodes by line"),
+        (0.015, "1  Inputs", "Hazard intensities\nEvent and exceedance rates\nTransmission assets"),
+        (0.365, "2  Exposure", "Sample hazard intensity\nCombine samples along lines"),
         (0.715, "3  Asset response", "Fragility functions\nExpected damage ratio"),
     ):
         _framework_card(ax, x, 0.805, 0.27, 0.18, title, body, neutral)
@@ -244,7 +244,7 @@ def _framework_panel(ax: Axes) -> None:
                           if contract.result_kind == kind and hazard != "geomag_250yr")
         body = textwrap.fill(names, width=39, break_long_words=False, break_on_hyphens=False)
         if kind == ResultKind.FULL_AAL:
-            body += "\nIntegrate hazard curves"
+            body += "\nIntegrate damage over exceedance rates"
         _framework_card(ax, 0.065, y, 0.41, 0.13, title, body, physical)
         _framework_arrow(ax, [(0.025, y + 0.065), (0.065, y + 0.065)])
 
@@ -252,7 +252,7 @@ def _framework_panel(ax: Axes) -> None:
                            edgecolor=to_rgba(population, 0.55), linewidth=0.85))
     ax.add_patch(Rectangle((0.535, 0.435), 0.45, 0.055,
                            facecolor=to_rgba(population, 0.10), edgecolor="none"))
-    ax.text(0.55, 0.4625, "Evaluate each allocation separately", ha="left", va="center",
+    ax.text(0.55, 0.4625, "Affected population and output loss", ha="left", va="center",
             fontsize=11.5, fontweight="bold")
     for x in (0.6425, 0.8775):
         _framework_arrow(ax, [(x, 0.55), (x, 0.49)])
@@ -262,7 +262,7 @@ def _framework_panel(ax: Axes) -> None:
         _framework_choice(ax, 0.855, y, 0.115, "Output loss\n[USD/day]", economic)
         _framework_arrow(ax, [(0.70, y + 0.06), (0.72, y + 0.06)])
         _framework_arrow(ax, [(0.83, y + 0.06), (0.855, y + 0.06)])
-    ax.text(0.55, 0.085, "Leontief model (BEA): direct and indirect loss", ha="left", va="center",
+    ax.text(0.55, 0.085, "Direct and indirect losses (Leontief model)", ha="left", va="center",
             fontsize=11)
 
 

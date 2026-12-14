@@ -24,12 +24,12 @@ from configs import figure_legend
 from configs import get_logger
 from configs import panel_label
 from configs import save_figure
+from utils import get_hazard_contract
 from viz.io_sector_loss import ACTIVE
 from viz.io_sector_loss import C_DIRECT
 from viz.io_sector_loss import C_INDIRECT
 from viz.io_sector_loss import SECTOR_LABELS
 from viz.io_sector_loss import SECTORS
-from viz.io_sector_loss import _panel_name
 from viz.io_sector_loss import _load_results
 
 log = get_logger("viz_io_sector_loss_dodged")
@@ -40,14 +40,19 @@ LINTHRESH = 10
 XMAX      = 100_000
 
 
-def _economic_legend(fig, *, incomplete: bool) -> None:
+def _economic_legend(fig, *, incomplete_panels: list[str]) -> None:
     handles = [
         mpatches.Patch(color=C_DIRECT, alpha=0.92, label="Direct"),
         mpatches.Patch(color=C_INDIRECT, alpha=0.92, label="Indirect"),
     ]
     legend = figure_legend(fig, handles)
-    if incomplete:
-        legend.set_title("* Subtotal for known population", prop={"size": 10})
+    if incomplete_panels:
+        labels = [f"({letter})" for letter in incomplete_panels]
+        if len(labels) == 1:
+            subject = f"Panel {labels[0]} excludes"
+        else:
+            subject = f"Panels {', '.join(labels[:-1])} and {labels[-1]} exclude"
+        legend.set_title(f"{subject} substations without population estimates", prop={"size": 10})
 
 
 def main(*, model_dir: Path | None = None, output_dir: Path | None = None) -> int:
@@ -89,6 +94,7 @@ def main(*, model_dir: Path | None = None, output_dir: Path | None = None) -> in
         ax.set_xticks([0, 10, 100, 1_000, 10_000, 100_000])
         ax.set_xticklabels(["0", "10", "100", "1K", "10K", "100K"])
 
+    incomplete_panels = []
     for idx, (h, ax) in enumerate(zip(active_ranked, axes)):
         row, col = divmod(idx, 2)
 
@@ -135,15 +141,16 @@ def main(*, model_dir: Path | None = None, output_dir: Path | None = None) -> in
         ax.spines["left"].set_linewidth(0.8)
         ax.grid(True, axis="x", linestyle=":", linewidth=0.6, alpha=0.5)
 
-        title = textwrap.fill(_panel_name(h, scalars.loc[h, "estimate_label"]), width=28)
+        if not scalars.loc[h, "population_estimate_complete"]:
+            incomplete_panels.append(PANEL_LABELS[idx])
+        title = textwrap.fill(get_hazard_contract(h).display_name, width=28)
         panel_label(ax, f"({PANEL_LABELS[idx]}) {title}")
 
     # ACTIVE may contain fewer hazards than the fixed panel grid.
     for ax in axes[len(active_ranked):]:
         ax.set_visible(False)
 
-    incomplete = scalars.loc[active_ranked, "estimate_label"].eq("Covered subtotal").any()
-    _economic_legend(fig, incomplete=bool(incomplete))
+    _economic_legend(fig, incomplete_panels=incomplete_panels)
     fig.tight_layout(h_pad=2.2, w_pad=0.8, rect=(0, 0.09, 1, 1))
     pdf_out, png_out = save_figure(fig, figure_dir / "io_sector_loss_dodged")
 

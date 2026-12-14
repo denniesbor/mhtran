@@ -378,16 +378,19 @@ def test_incomplete_economic_panels_have_a_caption_marker():
     assert not economic._panel_name("flood", "Complete estimate").endswith("*")
 
 
-@pytest.mark.parametrize("incomplete", [False, True])
-def test_economic_legend_defines_a_subtotal_only_when_needed(incomplete):
+@pytest.mark.parametrize(("panels", "expected"), [
+    ([], ""),
+    (["c"], "Panel (c) excludes substations without population estimates"),
+    (["a", "f"], "Panels (a) and (f) exclude substations without population estimates"),
+])
+def test_economic_legend_identifies_panels_with_missing_population(panels, expected):
     apply_style()
     figure = plt.figure(figsize=(FULL_WIDTH, 7.4))
     try:
-        economic_dodged._economic_legend(figure, incomplete=incomplete)
+        economic_dodged._economic_legend(figure, incomplete_panels=panels)
         figure.canvas.draw()
         legend = figure.legends[0]
         assert [text.get_text() for text in legend.get_texts()] == ["Direct", "Indirect"]
-        expected = "* Subtotal for known population" if incomplete else ""
         assert legend.get_title().get_text() == expected
         bounds = legend.get_window_extent(figure.canvas.get_renderer())
         assert bounds.x0 >= 0 and bounds.x1 <= figure.bbox.width
