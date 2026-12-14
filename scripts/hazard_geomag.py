@@ -1,9 +1,8 @@
 # scripts/hazard_geomag.py
-# Role: integrate Oughton et al. 2025 (C-SWIM) geomagnetic storm failure
-#       probabilities into the multi-hazard pipeline.
+# Role: integrate C-SWIM geomagnetic storm failure probabilities into MHTran.
 # Author: Dennies Bor
-# Source: Oughton, E. J., et al. (2025). Major geomagnetic storms and the
-#         US high-voltage transmission network.
+# Source: Oughton et al. (2026), AGU Advances, 7(6), e2026AV002367.
+#         https://doi.org/10.1029/2026AV002367
 # Description: aggregates 2039 Monte Carlo realizations of per-substation
 #              failure probability to a mean for every substation that has any
 #              non-zero exposure.  All exposed substations are written to

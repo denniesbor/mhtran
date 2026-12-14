@@ -4,7 +4,26 @@ First-order multi-hazard exposure, damage, and economic-risk modeling for the US
 
 **Hazards:** earthquake · flood · landslide · wildfire · lightning · tropical cyclone wind · hail · tornado · freezing rain + wind gust (FZG) · geomagnetic disturbance
 
-The geomagnetic hazard pipeline, transmission network topology, and input-output economic tiles are sourced directly from the C-SWIM model. The freezing rain and wind gust hazard is sourced from the SPIA-based atlas of Coburn et al. (2024). See [Data dependencies](#data-dependencies).
+We use the transmission network, geomagnetic storm scenarios, and economic inputs from [C-SWIM (Oughton et al., 2026)](https://doi.org/10.1029/2026AV002367). The freezing rain and wind gust estimates come from the atlas by Coburn et al. (2024). See [Data dependencies](#data-dependencies).
+
+## Hazard layers
+
+Download [the processed data from Zenodo](https://doi.org/10.5281/zenodo.20331026) and [unpack the files](#derived-data-archive). The network files are in `data/network/` (`subs.parquet`, `lines.parquet`, and `nodes.parquet`). The tables below are in `data/hotspots/`.
+
+| Hazard | Substations | Transmission lines |
+| --- | --- | --- |
+| Earthquake | `subs_seismic.parquet` | `lines_seismic.parquet` |
+| Flood | `subs_flood.parquet` | `lines_flood.parquet` |
+| Landslide | `subs_landslide.parquet` | `lines_landslide.parquet` |
+| Wildfire | `subs_wildfire.parquet` | `lines_wildfire.parquet` |
+| Lightning | `subs_lightning.parquet` | `lines_lightning.parquet` |
+| Tropical cyclone wind | `subs_wind.parquet` | `lines_wind.parquet` |
+| Hail | `subs_hail.parquet` | `lines_hail.parquet` |
+| Tornado | `subs_tornado.parquet` | `lines_tornado.parquet` |
+| Freezing rain and wind gusts | `subs_fzg.parquet` | `lines_fzg.parquet` |
+| Geomagnetic disturbance | `affected_subs_geomag_100yr.parquet` and `affected_subs_geomag_250yr.parquet` | Substation results only |
+
+The 100-year and 250-year return periods refer to the geomagnetic hazard. Each file reports the probability of substation failure given that storm scenario.
 
 ---
 
@@ -138,13 +157,13 @@ not be relabeled as annual loss.
 
 ### C-SWIM
 
-The geomagnetic hazard (per-substation GIC and failure probabilities at 100-year and 250-year return periods), the bulk transmission network topology, and the input-output economic tiles are all sourced from the C-SWIM model:
+For the national grid and economic analysis, see Oughton, Bor, et al. (2026), [Major Space Weather Risks Identified via Coupled Physics-Engineering-Economic Modeling](https://doi.org/10.1029/2026AV002367), *AGU Advances*, 7(6), e2026AV002367.
+
+For the corresponding C-SWIM data, see the Zenodo release below.
 
 > Bor, D. K., Oughton, E. J., Weigel, R. S., & Gaunt, C. T. (2026). *C-SWIM: Coupled Space Weather Impact Model* (v1.0.0). Zenodo. https://doi.org/10.5281/zenodo.20089397
 
-Code: https://github.com/denniesbor/C-SWIM
-
-The C-SWIM analysis code and processed data supporting this study are openly available in the C-SWIM GitHub repository.
+[C-SWIM source code](https://github.com/denniesbor/C-SWIM)
 
 ### Freezing rain and wind gust (FZG)
 
@@ -176,6 +195,18 @@ If you use this code, please cite the companion paper (forthcoming) and the upst
   publisher = {Zenodo},
   doi       = {10.5281/zenodo.20331026},
   url       = {https://doi.org/10.5281/zenodo.20331026},
+}
+
+@article{oughton2026risks,
+  author = {Oughton, E. J. and Bor, D. K. and Weigel, R. S. and Gaunt, C. T. and Dogan, R. and Huang, L. and Love, J. J. and Wiltberger, M.},
+  title = {Major Space Weather Risks Identified via Coupled Physics-Engineering-Economic Modeling},
+  journal = {AGU Advances},
+  year = {2026},
+  volume = {7},
+  number = {6},
+  pages = {e2026AV002367},
+  doi = {10.1029/2026AV002367},
+  url = {https://doi.org/10.1029/2026AV002367}
 }
 
 @misc{cswim_zenodo_2026,

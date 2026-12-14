@@ -1,5 +1,6 @@
 # utils/geomag.py
-# Role: load and interpolate geoelectric field grids from Oughton et al. 2025 (C-SWIM)
+# Role: load and interpolate C-SWIM geoelectric field grids.
+# Source: Oughton et al. (2026), https://doi.org/10.1029/2026AV002367
 # Author: Dennies Bor
 
 from __future__ import annotations

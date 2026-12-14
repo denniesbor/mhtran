@@ -215,7 +215,7 @@ NAME_TO_USPS = {
 
 FREEZING_RAIN_DIR = DATA_DIR / "hazards" / "freezing_rains"
 
-# Geomag data from Oughton et al. 2025 major space weather risks identified (c-swim)
+# C-SWIM geomagnetic storm scenarios, Oughton et al. (2026), https://doi.org/10.1029/2026AV002367
 GEOMAG_DIR = DATA_DIR / "hazards" / "geomag"
 GEOMAG_RP_DIR = {
     100: GEOMAG_DIR / "vulnerable_substations_eff_gic" / "e_100-year-hazard_A_per_ph",
@@ -232,7 +232,7 @@ TILES_DIR = ECON_DIR / "land_mask" / "coarse_interpolation_tiles"
 # C-SWIM ZCTA socioeconomic pickle — used to rescale tile aggregates to match published totals
 CSWIM_ECON_PKL = DATA_DIR / "c-swim" / "processed_econ" / "socioeconomic_data.pkl"
 
-# C-SWIM preprocessed grid (Oughton et al. 2025) — substations and EHV lines
+# C-SWIM substations and EHV lines, Oughton et al. (2026), https://doi.org/10.1029/2026AV002367
 # built by c-swim/preprocess/08_p_power_grid.py using spatial buffer joins
 CSWIM_GRID_DIR = DATA_DIR / "c-swim" / "grid_processed"
 
