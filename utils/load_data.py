@@ -5,14 +5,25 @@
 
 from __future__ import annotations
 
+import csv
+import re
 import sys
 import zipfile
 from pathlib import Path
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 
-from configs import AQUEDUCT_DIR, NETWORK_DIR, WGS84, get_logger, HAZARDS_DIR, US_GEO_DIR, FREEZING_RAIN_DIR
+from configs import AQUEDUCT_DIR
+from configs import FREEZING_RAIN_DIR
+from configs import HAZARDS_DIR
+from configs import NETWORK_DIR
+from configs import US_GEO_DIR
+from configs import WGS84
+from configs import get_logger
+from .risk import EARTHQUAKE_PGA_LEVELS_G
+from .risk import earthquake_pga_rate_column
 
 log = get_logger(__name__)
 
@@ -49,10 +60,25 @@ def load_nodes() -> gpd.GeoDataFrame:
 
 def load_aqueduct_rp(return_period: int = 100, kind: str = "river") -> Path:
     """Path to Aqueduct flood-depth tif. kind: 'river' or 'coast'."""
-    pattern = f"**/inun{kind}*rp{return_period:04d}*.tif"
-    matches = sorted(AQUEDUCT_DIR.glob(pattern))
+    if kind not in {"river", "coast"}:
+        raise ValueError(f"unsupported Aqueduct flood kind: {kind}")
+    if isinstance(return_period, bool) or not isinstance(return_period, int) or return_period <= 0:
+        raise ValueError(f"Aqueduct return period must be a positive integer: {return_period}")
+    pattern = f"**/inun{kind}*_rp*.tif"
+    matches = []
+    for path in sorted(AQUEDUCT_DIR.glob(pattern)):
+        period = re.search(r"_rp(\d+)(?:_|\.tif$)", path.name)
+        if period is not None and int(period.group(1)) == return_period:
+            matches.append(path)
     if not matches:
-        raise FileNotFoundError(f"no aqueduct file matching {pattern}")
+        raise FileNotFoundError(
+            f"{AQUEDUCT_DIR}: no Aqueduct {kind} raster for return period {return_period}"
+        )
+    if len(matches) != 1:
+        raise ValueError(
+            f"{AQUEDUCT_DIR}: ambiguous Aqueduct {kind} return period "
+            f"{return_period}, select a source vintage explicitly: {matches}"
+        )
     log.info("aqueduct %s rp%d -> %s", kind, return_period, matches[0].name)
     return matches[0]
 
@@ -104,10 +130,9 @@ def load_seismic_pga_map(extract: bool = True) -> gpd.GeoDataFrame:
     conus_zip = seis_dir / "hazard_output_CONUS.zip"
     conus_dir = seis_dir / "hazard_output_CONUS"
 
-    if extract:
-        _unzip_if_needed(conus_zip, conus_dir)
-
     pga_path = conus_dir / "vs30-760" / "PGA" / "map.csv"
+    if extract and not pga_path.is_file():
+        _unzip_if_needed(conus_zip, conus_dir)
     if not pga_path.exists():
         raise FileNotFoundError(f"{pga_path} missing")
 
@@ -125,6 +150,86 @@ def load_seismic_pga_map(extract: bool = True) -> gpd.GeoDataFrame:
     )
 
     log.info("seismic PGA map: %d points from %s", len(gdf), pga_path.name)
+    return gdf
+
+
+def load_seismic_pga_curves(extract: bool = True) -> gpd.GeoDataFrame:
+    """USGS NSHM PGA annual exceedance curves as points in EPSG:4326."""
+    seis_dir = HAZARDS_DIR / "seismic"
+    conus_zip = seis_dir / "hazard_output_CONUS.zip"
+    conus_dir = seis_dir / "hazard_output_CONUS"
+
+    pga_dir = conus_dir / "vs30-760" / "PGA"
+    curve_path = pga_dir / "curves.csv"
+    map_path = pga_dir / "map.csv"
+    if extract and not all(path.is_file() for path in (curve_path, map_path)):
+        _unzip_if_needed(conus_zip, conus_dir)
+    for path in (curve_path, map_path):
+        if not path.exists():
+            raise FileNotFoundError(f"{path} missing")
+
+    curves = pd.read_csv(curve_path)
+    source_columns = tuple(
+        column for column in curves.columns if column not in {"lon", "lat"}
+    )
+    try:
+        source_levels = tuple(float(column) for column in source_columns)
+    except ValueError as error:
+        raise ValueError(
+            f"{curve_path} has a nonnumeric PGA level column"
+        ) from error
+    if source_levels != EARTHQUAKE_PGA_LEVELS_G:
+        raise ValueError(
+            f"{curve_path} PGA levels do not match the risk contract"
+        )
+
+    pga_map = pd.read_csv(map_path, usecols=["lon", "lat", "475"])
+    if not curves[["lon", "lat"]].equals(pga_map[["lon", "lat"]]):
+        raise ValueError(
+            "USGS PGA map and curve coordinates are not aligned"
+        )
+
+    rename = {
+        source: earthquake_pga_rate_column(level)
+        for source, level in zip(
+            source_columns,
+            EARTHQUAKE_PGA_LEVELS_G,
+            strict=True,
+        )
+    }
+    curves = curves.rename(columns=rename)
+    rate_columns = list(rename.values())
+    for column in rate_columns:
+        curves[column] = pd.to_numeric(curves[column], errors="coerce")
+    rates = curves[rate_columns].to_numpy(dtype=float)
+    invalid = ~np.isfinite(rates) | (rates < 0)
+    if invalid.any():
+        raise ValueError(
+            f"{curve_path} contains {int(invalid.sum())} invalid annual rates"
+        )
+    if (np.diff(rates, axis=1) >= 0).any():
+        raise ValueError(
+            f"{curve_path} annual rates must decrease as PGA increases"
+        )
+
+    curves["pga_475"] = pd.to_numeric(pga_map["475"], errors="coerce")
+    invalid_pga = ~np.isfinite(curves["pga_475"]) | (curves["pga_475"] < 0)
+    if invalid_pga.any():
+        raise ValueError(
+            f"{map_path} contains {int(invalid_pga.sum())} invalid PGA values"
+        )
+
+    gdf = gpd.GeoDataFrame(
+        curves,
+        geometry=gpd.points_from_xy(curves["lon"], curves["lat"]),
+        crs=WGS84,
+    )
+    log.info(
+        "seismic PGA curves: %d points, %d levels from %s",
+        len(gdf),
+        len(rate_columns),
+        curve_path.name,
+    )
     return gdf
 
 
@@ -185,7 +290,7 @@ def load_tornado_tracks() -> gpd.GeoDataFrame:
         raise FileNotFoundError(f"no tornado shapefile found under {torn_dir}")
 
     if len(matches) > 1:
-        log.warning("multiple tornado shapefiles matched; using %s", matches[0].name)
+        log.warning("multiple tornado shapefiles matched, using %s", matches[0].name)
 
     torn = gpd.read_file(matches[0])
     log.info("tornado tracks: %d from %s", len(torn), matches[0].name)
@@ -200,31 +305,118 @@ def load_lightning_climo() -> Path:
     return path
 
 def load_tc_wind_exceedances() -> pd.DataFrame:
-    """NOAA tropical cyclone wind exceedance table."""
+    """Load the supplied county table derived from Bloemendaal modeling.
+
+    Winds are 1 minute sustained speeds in knots. Coordinates identify county
+    centroids weighted by population. Source version, temporal probability
+    basis, and NA meaning are unconfirmed. Missing estimates remain missing.
+    The conversion to m/s does not change the wind averaging interval.
+    """
     path = HAZARDS_DIR / "wind" / "TC_wind_exceedances.txt"
     if not path.exists():
         raise FileNotFoundError(f"{path} missing")
 
-    tc = pd.read_csv(path, sep=r"\s+|,", engine="python")
+    try:
+        with path.open(encoding="utf-8-sig") as source:
+            header = source.readline()
+            # Collapsing whitespace in a tabular file shifts empty cells.
+            if "\t" in header:
+                separator = "\t"
+            elif "," in header:
+                separator = ","
+            else:
+                separator = r"\s+"
+            source.seek(0)
+            if separator in ("\t", ","):
+                rows = csv.reader(source, delimiter=separator, strict=True)
+            else:
+                rows = (line.split() for line in source)
+            field_count = len(next(rows, []))
+            for row_number, row in enumerate(rows, start=2):
+                if row and len(row) != field_count:
+                    raise ValueError(
+                        f"{path}: malformed wind row {row_number}, expected "
+                        f"{field_count} fields, found {len(row)}"
+                    )
+            source.seek(0)
+            tc = pd.read_csv(
+                source, sep=separator, engine="python", dtype={"fips": str},
+            )
+    except pd.errors.EmptyDataError as error:
+        raise ValueError(f"{path}: empty wind exceedance table") from error
+    except (csv.Error, pd.errors.ParserError) as error:
+        raise ValueError(f"{path}: malformed wind exceedance table") from error
     tc.columns = [c.strip() for c in tc.columns]
+    wind_columns = ("pe_1pct_maxwind", "pe_2pct_maxwind", "pe_5pct_maxwind")
+    required = ("fips", "latitude", "longitude", *wind_columns)
+    missing = [column for column in required if column not in tc.columns]
+    if missing:
+        raise ValueError(f"{path}: wind exceedance table missing columns {missing}")
+    if tc.empty:
+        raise ValueError(f"{path}: empty wind exceedance table")
 
-    if "fips" not in tc.columns:
-        raise ValueError(f"{path} missing fips column")
-
-    tc["fips"] = (
+    identifiers = (
         tc["fips"]
         .astype(str)
+        .str.strip()
         .str.replace(r"\.0$", "", regex=True)
-        .str.zfill(5)
     )
+    invalid = ~identifiers.str.fullmatch(r"[0-9]{4,5}")
+    if invalid.any():
+        raise ValueError(
+            f"{path}: invalid wind fips {identifiers[invalid].head().tolist()}, "
+            "expected four or five digits before padding to five"
+        )
+    tc["fips"] = identifiers.str.zfill(5)
+    duplicate = tc["fips"].duplicated(keep=False)
+    if duplicate.any():
+        raise ValueError(
+            f"{path}: duplicate wind fips {tc.loc[duplicate, 'fips'].head().tolist()}"
+        )
 
-    for col in ["pe_1pct_maxwind", "pe_2pct_maxwind", "pe_5pct_maxwind", "latitude", "longitude"]:
-        if col in tc.columns:
-            tc[col] = pd.to_numeric(tc[col], errors="coerce")
+    for column, bound in (("latitude", 90), ("longitude", 180)):
+        values = pd.to_numeric(tc[column], errors="coerce")
+        invalid = ~np.isfinite(values) | ~values.between(-bound, bound)
+        if invalid.any():
+            raise ValueError(
+                f"{path}: invalid wind {column} at fips "
+                f"{tc.loc[invalid, 'fips'].head().tolist()}, "
+                f"expected finite coordinates between {-bound} and {bound} degrees"
+            )
+        tc[column] = values
 
-    for col in ["pe_1pct_maxwind", "pe_2pct_maxwind", "pe_5pct_maxwind"]:
-        if col in tc.columns:
-            tc[f"{col}_ms"] = tc[col] * 0.514444
+    for column in wind_columns:
+        values = pd.to_numeric(tc[column], errors="coerce")
+        malformed = tc[column].notna() & values.isna()
+        invalid = malformed | (
+            values.notna() & (~np.isfinite(values) | values.lt(0))
+        )
+        if invalid.any():
+            raise ValueError(
+                f"{path}: invalid wind {column} at fips "
+                f"{tc.loc[invalid, 'fips'].head().tolist()}, "
+                "expected finite nonnegative knots or a missing estimate"
+            )
+        tc[column] = values
+
+    for index, upper in enumerate(wind_columns):
+        for lower in wind_columns[index + 1:]:
+            invalid = (
+                tc[upper].notna() & tc[lower].notna() & tc[upper].lt(tc[lower])
+            )
+            if invalid.any():
+                raise ValueError(
+                    f"{path}: invalid wind exceedance order, expected {upper} >= "
+                    f"{lower} at fips {tc.loc[invalid, 'fips'].head().tolist()}"
+                )
+
+    for column in wind_columns:
+        tc[f"{column}_ms"] = tc[column] * 0.514444
+        log.info(
+            "tc wind %s: %d missing estimates retained",
+            column,
+            tc[column].isna().sum(),
+        )
 
     log.info("tc wind exceedances: %d rows from %s", len(tc), path.name)
     return tc

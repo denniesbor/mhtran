@@ -11,8 +11,10 @@ import sys
 
 import rasterio
 
-from configs import HOTSPOTS_DIR, get_logger
+from configs import HAZARDS_DIR, HOTSPOTS_DIR, NETWORK_DIR, get_logger
 from utils import (
+    ArtifactSet,
+    atomic_write_parquet,
     aggregate_to_lines,
     load_lines,
     load_nodes,
@@ -27,6 +29,14 @@ SUBS_OUT = HOTSPOTS_DIR / "subs_wildfire.parquet"
 LINES_OUT = HOTSPOTS_DIR / "lines_wildfire.parquet"
 
 
+def _artifacts() -> ArtifactSet:
+    return ArtifactSet.for_module(
+        __file__,
+        outputs=(SUBS_OUT, LINES_OUT),
+        dependencies=(NETWORK_DIR, HAZARDS_DIR / "wildfire"),
+    )
+
+
 def _raster_meta(path, default_nodata):
     """Return raster CRS and nodata value."""
     with rasterio.open(path) as src:
@@ -35,8 +45,9 @@ def _raster_meta(path, default_nodata):
 
 
 def main(*, force: bool = False) -> int:
-    if not force and SUBS_OUT.exists() and LINES_OUT.exists():
-        log.info("outputs exist; use --force to recompute")
+    artifacts = _artifacts()
+    if not force and artifacts.is_current():
+        log.info("outputs current from dependency manifest")
         return 0
 
     whp_cnt_raster, whp_cls_raster = load_wildfire_rasters()
@@ -89,8 +100,9 @@ def main(*, force: bool = False) -> int:
     lines_wf = lines_wf.join(line_agg, on="line_id")
 
     HOTSPOTS_DIR.mkdir(parents=True, exist_ok=True)
-    subs_wf.to_parquet(SUBS_OUT)
-    lines_wf.to_parquet(LINES_OUT)
+    atomic_write_parquet(subs_wf, SUBS_OUT)
+    atomic_write_parquet(lines_wf, LINES_OUT)
+    artifacts.write_manifest()
 
     p95_sub = subs_wf["whp_cnt"].quantile(0.95)
     p95_line = lines_wf["whp_p95"].quantile(0.95)

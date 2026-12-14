@@ -12,33 +12,40 @@ build/
 .venv/
 env/
 
-# Data — raw inputs, processed outputs, hotspots
+# Data: raw inputs, processed outputs, and hotspots
 data/
 osm_latest/
 
-# Figures and logs
+# Generated outputs
 figures/
+graphics
 logs/
+papers/
+overleaf-doc/
+tmp/
+*.log
 
 # Notebooks
 *.ipynb
 .ipynb_checkpoints/
 
-# IDE
+# Editors
 .vscode/
 .idea/
 *.swp
 *.swo
 
-# OS
+# Operating systems
 .DS_Store
+._*
+.AppleDouble
 Thumbs.db
 
-# figures
-figures/
-papers/
-overleaf-doc/
-tmp
-*.log
-graphics
+# Internal documents
+/docs/
+/inhouse/
+
+# Frozen evidence remains visible
+!/frozen/
+!/frozen/**
 

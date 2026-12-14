@@ -1,8 +1,9 @@
 # scripts/hazard_wind.py
 # Role: compute tropical cyclone wind exposure on the preprocessed power network
 # Author: Dennies Bor
-# Description: joins NOAA county-level TC wind exceedances to subs and nodes,
-#              aggregates 100-year wind speed to lines, and writes hotspots.
+# Description: joins supplied county TC exceedances derived from Bloemendaal
+#              modeling to assets. Speeds are 1 minute sustained winds in knots.
+#              Aggregates the 1 percent field to lines and writes hotspots.
 
 from __future__ import annotations
 
@@ -12,13 +13,30 @@ import sys
 import geopandas as gpd
 import numpy as np
 
-from configs import HOTSPOTS_DIR, get_logger
-from utils import load_lines, load_nodes, load_subs, load_tc_wind_exceedances, load_us_counties_2020
+from configs import HAZARDS_DIR, HOTSPOTS_DIR, NETWORK_DIR, US_GEO_DIR, get_logger
+from utils import (
+    ArtifactSet,
+    atomic_write_parquet,
+    load_lines,
+    load_nodes,
+    load_subs,
+    load_tc_wind_exceedances,
+    load_us_counties_2020,
+)
 
 log = get_logger("hazard_wind")
 
 SUBS_OUT = HOTSPOTS_DIR / "subs_wind.parquet"
 LINES_OUT = HOTSPOTS_DIR / "lines_wind.parquet"
+
+
+def _artifacts() -> ArtifactSet:
+    return ArtifactSet.for_module(
+        __file__,
+        outputs=(SUBS_OUT, LINES_OUT),
+        dependencies=(NETWORK_DIR, HAZARDS_DIR / "wind", US_GEO_DIR),
+    )
+
 
 CONTIGUOUS_FIPS = [
     "01", "04", "05", "06", "08", "09", "10", "11", "12", "13",
@@ -61,8 +79,9 @@ def _county_wind() -> gpd.GeoDataFrame:
 
 
 def main(*, force: bool = False) -> int:
-    if not force and SUBS_OUT.exists() and LINES_OUT.exists():
-        log.info("outputs exist; use --force to recompute")
+    artifacts = _artifacts()
+    if not force and artifacts.is_current():
+        log.info("outputs current from dependency manifest")
         return 0
 
     nodes = load_nodes()
@@ -99,8 +118,9 @@ def main(*, force: bool = False) -> int:
     lines_wind = lines_wind.join(line_wind, on="line_id")
 
     HOTSPOTS_DIR.mkdir(parents=True, exist_ok=True)
-    subs_wind.to_parquet(SUBS_OUT)
-    lines_wind.to_parquet(LINES_OUT)
+    atomic_write_parquet(subs_wind, SUBS_OUT)
+    atomic_write_parquet(lines_wind, LINES_OUT)
+    artifacts.write_manifest()
 
     p95_sub = subs_wind["pe_1pct_maxwind_ms"].quantile(0.95)
     p95_line = lines_wind["wind_p95"].quantile(0.95)

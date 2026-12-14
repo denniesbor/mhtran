@@ -9,26 +9,66 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from configs import FIGURE_DIR, HOTSPOTS_DIR, apply_style, get_logger
+from configs import COLORS
+from configs import FIGURE_DIR
+from configs import FULL_WIDTH
+from configs import HOTSPOTS_DIR
+from configs import apply_style
+from configs import figure_legend
+from configs import get_logger
+from configs import panel_label
+from configs import save_figure
+from utils import get_hazard_contract
 
 log = get_logger("viz_io_sector_loss")
 
-ACTIVE = ["fzg", "earthquake", "flood", "landslide", "tornado", 'geomag']
+ACTIVE = ["fzg", "earthquake", "flood", "landslide", "tornado", "geomag"]
 
-HAZARD_TITLES = {
-    "fzg":        "Freezing rain + wind gust (50-yr RP)",
-    "earthquake": "Earthquake (475-yr RP)",
-    "flood":      "Flood (100-yr RP)",
-    "landslide":  "Landslide (USGS susceptibility)",
-    "tornado":    "Tornado (EF2+/yr, 1996-2024)",
-    "geomag":     "Geomagnetic storm (100-yr RP)",
-}
+def _hazard_title(hazard: str, estimate_label: str | None = None) -> str:
+    contract = get_hazard_contract(hazard)
+    suffix = "\nCovered subtotal" if estimate_label == "Covered subtotal" else ""
+    return f"{contract.display_name}\nScenario economic loss{suffix}"
+
+
+def _load_results(model_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+    for name in ("io_sector.parquet", "io_scalars.parquet"):
+        if not (model_dir / name).is_file():
+            raise FileNotFoundError(model_dir / name)
+    sectors = pd.read_parquet(model_dir / "io_sector.parquet")
+    scalars = pd.read_parquet(model_dir / "io_scalars.parquet")
+    if scalars["hazard"].duplicated().any():
+        raise ValueError(f"{model_dir}: duplicate economic hazard IDs")
+    if "population_estimate_complete" not in scalars:
+        raise ValueError(f"{model_dir}: economics must declare population estimate coverage")
+    flags = scalars["population_estimate_complete"]
+    if flags.isna().any() or not pd.api.types.is_bool_dtype(flags.dtype):
+        raise ValueError(f"{model_dir}: invalid population estimate coverage flags")
+    scalars = scalars.set_index("hazard")
+    scalars["estimate_label"] = np.where(flags.to_numpy(), "Complete estimate", "Covered subtotal")
+    sector_complete = sectors["hazard"].map(scalars["population_estimate_complete"])
+    if sector_complete.isna().any():
+        raise ValueError(f"{model_dir}: sector rows contain unknown hazard IDs")
+    columns = ("direct_loss_usd_millions_per_day", "total_loss_usd_millions_per_day")
+    for frame, complete, names in (
+        (scalars, scalars["population_estimate_complete"], (*columns, "pop_affected_people")),
+        (sectors, sector_complete, columns),
+    ):
+        for name in names:
+            covered = f"covered_{name}"
+            if name not in frame or covered not in frame:
+                raise ValueError(f"{model_dir}: missing economic field {name} or {covered}")
+            frame[name] = frame[name].where(complete, frame[covered])
+            values = frame[name].to_numpy(float)
+            if not np.isfinite(values).all() or (values < 0).any():
+                raise ValueError(f"{model_dir}: unavailable or invalid plotted values in {name}")
+    return sectors, scalars
 
 SECTOR_LABELS = {
     "AGR":          "Agriculture",
@@ -46,45 +86,44 @@ SECTOR_LABELS = {
 SECTORS = list(SECTOR_LABELS.keys())
 PANEL_LABELS = list("abcdef")
 
-C_DIRECT   = "#2166AC"
-C_INDIRECT = "#92C5DE"
+C_DIRECT = COLORS["blue"]
+C_INDIRECT = COLORS["vermillion"]
 
 
-def main() -> int:
+def _panel_name(hazard: str, estimate_label: str) -> str:
+    suffix = "*" if estimate_label == "Covered subtotal" else ""
+    return f"{get_hazard_contract(hazard).display_name}{suffix}"
+
+
+def main(*, model_dir: Path | None = None, output_dir: Path | None = None) -> int:
+    model_dir = HOTSPOTS_DIR if model_dir is None else Path(model_dir)
+    figure_dir = FIGURE_DIR if output_dir is None else Path(output_dir)
     apply_style()
-
-    for name in ("io_sector.parquet", "io_scalars.parquet"):
-        if not (HOTSPOTS_DIR / name).exists():
-            raise FileNotFoundError(f"{name} missing -- run scripts/econ.py first")
-
-    sector_df = pd.read_parquet(HOTSPOTS_DIR / "io_sector.parquet")
-    scalars   = pd.read_parquet(HOTSPOTS_DIR / "io_scalars.parquet").set_index("hazard")
-
-    active_ranked = (
-        scalars.loc[scalars.index.isin(ACTIVE), "total_loss"]
-        .sort_values(ascending=False)
-        .index.tolist()
-    )
+    sector_df, scalars = _load_results(model_dir)
+    active_ranked = [hazard for hazard in ACTIVE if hazard in scalars.index]
 
     xmax = (
         sector_df[sector_df["hazard"].isin(active_ranked)]
-        .groupby(["hazard", "sector"])["total"]
+        .groupby(["hazard", "sector"])[
+            "total_loss_usd_millions_per_day"
+        ]
         .sum()
         .max()
     ) * 1.05
 
-    fig, axes = plt.subplots(6, 1, figsize=(8, 12), facecolor="white", sharex=True)
+    fig, axes = plt.subplots(6, 1, figsize=(FULL_WIDTH, 12), facecolor="white", sharex=True)
 
     for idx, (h, ax) in enumerate(zip(active_ranked, axes)):
         hdf = (
             sector_df[sector_df["hazard"] == h]
             .set_index("sector")
             .reindex(SECTORS)
-            .fillna(0)
         )
+        if hdf[["direct_loss_usd_millions_per_day", "total_loss_usd_millions_per_day"]].isna().any().any():
+            raise ValueError(f"{model_dir}: missing sectors for {h}")
 
-        direct   = hdf["direct"].values
-        total_x  = hdf["total"].values
+        direct = hdf["direct_loss_usd_millions_per_day"].values
+        total_x = hdf["total_loss_usd_millions_per_day"].values
         indirect = total_x - direct
 
         n    = len(SECTORS)
@@ -103,11 +142,6 @@ def main() -> int:
         for yi in y:
             ax.axhline(yi, color="gray", linewidth=0.3, alpha=0.3, zorder=0)
 
-        for i, t in enumerate(total_o):
-            if t > 0:
-                ax.text(t + xmax * 0.01, i, f"${t:,.0f}M",
-                        va="center", ha="left", fontsize=8, color="#333333")
-
         ax.set_yticks(y)
         ax.set_yticklabels(ylabels, fontsize=9)
         ax.set_xlim(0, xmax)
@@ -117,52 +151,17 @@ def main() -> int:
         ax.spines["right"].set_visible(False)
         ax.spines["left"].set_visible(True)
         ax.spines["left"].set_linewidth(0.8)
-        # ax.spines["bottom"].set_visible(idx == len(active_ranked) - 1)
         ax.grid(True, axis="x", linestyle=":", linewidth=0.6, alpha=0.5)
 
-        ax.text(0.0, 1.04, f"({PANEL_LABELS[idx]}) {HAZARD_TITLES[h]}",
-                fontsize=11, transform=ax.transAxes, ha="left", va="bottom")
+        panel_label(ax, f"({PANEL_LABELS[idx]}) {_panel_name(h, scalars.loc[h, 'estimate_label'])}")
+        ax.set_xlabel("Output loss [million USD/day]", fontsize=10)
+        ax.tick_params(axis="x", labelbottom=True)
 
-        r = scalars.loc[h] if h in scalars.index else {}
-        direct_tot   = direct_o.sum()
-        indirect_tot = indirect_o.sum()
-        total_tot    = total_o.sum()
-        pop_m        = r.get("pop_affected", 0) / 1e6
-        n_subs       = int(r.get("n_affected", 0))
-
-        ann = (
-            f"Sub:    {n_subs:,}\n"
-            f"Pop:    {pop_m:.2f}M\n"
-            f"D.Imp:  ${direct_tot:,.0f}M\n"
-            f"I.Imp:  ${indirect_tot:,.0f}M\n"
-            f"Total:  ${total_tot:,.0f}M"
-        )
-        ax.text(1.02, 0.5, ann,
-                transform=ax.transAxes, ha="left", va="center",
-                fontsize=8)
-
-        if idx == 0:
-            ax.legend(
-                handles=[
-                    mpatches.Patch(color=C_DIRECT,   alpha=0.92, label="Direct"),
-                    mpatches.Patch(color=C_INDIRECT, alpha=0.92, label="Indirect"),
-                ],
-                loc="center left", bbox_to_anchor=(1.02, 0.1),
-                frameon=False, fontsize=8.5,
-                handlelength=1.0, handletextpad=0.4,
-                labelspacing=0.3, borderpad=0,
-            )
-
-    axes[-1].set_xlabel("Output loss ($M/day)", fontsize=11)
-
-    plt.tight_layout(h_pad=1.6, rect=[0, 0, 0.86, 1])
-
-    FIGURE_DIR.mkdir(parents=True, exist_ok=True)
-    pdf_out = FIGURE_DIR / "io_sector_loss.pdf"
-    png_out = FIGURE_DIR / "io_sector_loss.png"
-    plt.savefig(pdf_out, bbox_inches="tight", facecolor="white")
-    plt.savefig(png_out, dpi=300, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+    handles = [mpatches.Patch(color=C_DIRECT, label="Direct"),
+               mpatches.Patch(color=C_INDIRECT, label="Indirect")]
+    figure_legend(fig, handles)
+    fig.tight_layout(h_pad=1.8, rect=(0, 0.04, 1, 1))
+    pdf_out, png_out = save_figure(fig, figure_dir / "io_sector_loss")
 
     log.info("wrote %s, %s", pdf_out.name, png_out.name)
     return 0

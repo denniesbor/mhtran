@@ -1,7 +1,7 @@
 # configs/__init__.py
-# Role: configs package init; re-exports settings symbols
+# Role: package interface for repository configuration
 # Author: Dennies Bor
-# Description: enables `from configs import HAZARDS_DIR, get_logger`
+# Description: re-exports paths, constants, logging, and style configuration.
 
 from .settings import (
     ANUGA_DIR,
@@ -36,6 +36,14 @@ from .settings import (
     TILES_DIR,
     CSWIM_GRID_DIR,
     CSWIM_ECON_PKL,
+    capture_log_events,
+    COLORS,
+    FULL_WIDTH,
+    FIGURE_DPI,
+    ORDERED_COLORS,
+    figure_legend,
+    panel_label,
+    save_figure,
 )
 
 __all__ = [
@@ -71,4 +79,12 @@ __all__ = [
     "TILES_DIR",
     "CSWIM_GRID_DIR",
     "CSWIM_ECON_PKL",
+    "capture_log_events",
+    "COLORS",
+    "FULL_WIDTH",
+    "FIGURE_DPI",
+    "ORDERED_COLORS",
+    "figure_legend",
+    "panel_label",
+    "save_figure",
 ]

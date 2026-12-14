@@ -1,226 +1,344 @@
 # viz/ead_hazard.py
-# Role: expected daily damage stacked bar chart and mean EDR panel
+# Role: visualize loss metrics without mixing evidence classes
 # Author: Dennies Bor
-# Description: reads data/hotspots/edr_scalars.parquet and plots a 1x2 figure:
-#              left — EAD by hazard segmented into sub/line failed/exposed;
-#              right — mean EDR comparison.
-#              Writes figures/ead_by_hazard.{pdf,png}.
+# Description: reads classified scalar damage results and plots curve-based EDD,
+#              annualized proxies, and scenario damage in separate panels.
+#              No panel emits a total across hazards.
 
 from __future__ import annotations
 
 import sys
+import textwrap
+from pathlib import Path
 
-import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
+from matplotlib.ticker import MaxNLocator
+from matplotlib.ticker import StrMethodFormatter
 
-from configs import FIGURE_DIR, HOTSPOTS_DIR, apply_style, get_logger
-
-log = get_logger("viz_ead_hazard")
-
-HAZARD_BASIS = {
-    "earthquake": "475-yr RP",
-    "flood":      "100-yr RP",
-    "landslide":  "Annual",
-    "wildfire":   "Annual",
-    "lightning":  "Annual",
-    "wind":       "100-yr RP",
-    "hail":       "Annual",
-    "tornado":    "Annual",
-    "fzg":        "50-yr RP",
-    "geomag":     "100-yr RP",
-}
-HAZARD_LABELS = {
-    "earthquake": "Earthquake",
-    "flood":      "Flood",
-    "landslide":  "Landslide",
-    "wildfire":   "Wildfire",
-    "lightning":  "Lightning",
-    "wind":       "Wind",
-    "hail":       "Hail",
-    "tornado":    "Tornado",
-    "fzg":        "Freezing rain + wind",
-    "geomag":     "Geomagnetic storm",
-}
-
-# symlog threshold: below LINTHRESH the axis is linear, above it is log
-LINTHRESH = 1.0
-
-C_SUB_FAIL  = "#01665e"
-C_SUB_EXP   = "#80cdc1"
-C_LINE_FAIL = "#8c510a"
-C_LINE_EXP  = "#dfc27d"
+from configs import FIGURE_DIR
+from configs import HOTSPOTS_DIR
+from configs import apply_style
+from configs import get_logger
+from configs import COLORS as CATEGORY_COLORS
+from configs import FULL_WIDTH
+from configs import figure_legend
+from configs import panel_label
+from configs import save_figure
+from utils import HAZARD_REGISTRY
+from utils import ResultKind
+from utils import THRESHOLD
+from utils import get_hazard_contract
 
 
-def main() -> int:
-    apply_style()
+log = get_logger("viz_loss_metrics")
 
-    scalars_path = HOTSPOTS_DIR / "edr_scalars.parquet"
-    if not scalars_path.exists():
-        raise FileNotFoundError(f"{scalars_path.name} missing -- run scripts/fragility.py first")
-
-    df = pd.read_parquet(scalars_path)
-    df = df[df["hazard"].isin(HAZARD_LABELS)].copy()
-
-    df["total"] = (
-        df["sub_ead_failed"] + df["sub_ead_exposed"]
-        + df["line_ead_failed"] + df["line_ead_exposed"]
-    ) / 1e6
-
-    df = df.sort_values("total").reset_index(drop=True)
-
-    hazards       = df["hazard"].tolist()
-    sub_fail      = df["sub_ead_failed"].values  / 1e6
-    sub_exp       = df["sub_ead_exposed"].values / 1e6
-    line_fail     = df["line_ead_failed"].values / 1e6
-    line_exp      = df["line_ead_exposed"].values / 1e6
-    total_sigma   = df["total_ead_sigma"].values  / 1e6
-    mean_edr_sub  = df["mean_edr_sub"].values
-    mean_edr_line = df["mean_edr_line"].values
-    total         = df["total"].values
-    labels        = [HAZARD_LABELS[h] for h in hazards]
-    bases         = [HAZARD_BASIS[h]  for h in hazards]
-
-    n = len(hazards)
-    y = np.arange(n)
-    bar_h = 0.72
-
-    fig, (ax, ax2) = plt.subplots(
-        1, 2, figsize=(9, 5.5), facecolor="white",
-        gridspec_kw={"width_ratios": [3, 1], "wspace": 0.07},
+COLORS = tuple(CATEGORY_COLORS[name] for name in ("blue", "vermillion"))
+EXPOSED_ALPHA = 0.3
+HAZARD_ORDER = {
+    hazard: order
+    for order, hazard in enumerate(
+        hazard_id
+        for hazard_id in HAZARD_REGISTRY
+        if hazard_id != "geomag_250yr"
     )
+}
 
-    l0 = np.zeros(n)
-    for vals, color, lbl in [
-        (sub_fail,  C_SUB_FAIL,  "Substations -- failed"),
-        (sub_exp,   C_SUB_EXP,   "Substations -- exposed"),
-        (line_fail, C_LINE_FAIL, "Lines -- failed"),
-        (line_exp,  C_LINE_EXP,  "Lines -- exposed"),
-    ]:
-        ax.barh(y, vals, left=l0, height=bar_h, color=color, alpha=0.92, label=lbl)
-        l0 += vals
 
-    ax.errorbar(total, y, xerr=total_sigma,
-                fmt="none", color="#333333",
-                capsize=3, capthick=0.8, elinewidth=0.8, zorder=5)
+def _ordered(frame: pd.DataFrame) -> pd.DataFrame:
+    ordered = frame.copy()
+    ordered["_hazard_order"] = ordered["hazard"].map(HAZARD_ORDER)
+    if ordered["_hazard_order"].isna().any():
+        unknown = ordered.loc[ordered["_hazard_order"].isna(), "hazard"].tolist()
+        raise ValueError(f"scalar results contain unknown hazard IDs: {unknown}")
+    return ordered.sort_values("_hazard_order").drop(columns="_hazard_order")
 
-    for yi in y:
-        ax.axhline(yi, color="gray", linewidth=0.3, alpha=0.3, zorder=0)
 
-    for i, (t, s, b) in enumerate(zip(total, total_sigma, bases)):
-        x_ann = max(t + s, t * 1.05) * 1.08
-        ax.text(x_ann, i, f"${t:.1f}M  [{b}]",
-                va="center", ha="left", fontsize=7.5, color="#333333")
-
-    ax.set_xscale("symlog", linthresh=LINTHRESH, linscale=0.5)
-    ax.set_xticks([0, 0.1, 1, 10, 100, 1000])
-    ax.set_xticklabels(["0", "0.1", "1", "10", "100", "1000"], fontsize=8)
-    ax.set_yticks(y)
-    ax.set_yticklabels(labels, fontsize=10)
-    ax.set_xlabel("Expected daily damage ($M / day, symlog scale)", fontsize=10)
-    ax.set_xlim(0, total.max() * 2.5)
-    ax.set_ylim(-0.5, n - 0.5)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.spines["left"].set_visible(False)
-    ax.tick_params(left=False)
-    ax.grid(True, axis="x", linestyle=":", linewidth=0.6, alpha=0.5)
-
-    ax.text(0.0, 1.09, "Expected daily damage to the US bulk transmission network",
-            fontsize=11, transform=ax.transAxes, ha="left", va="bottom")
-    ax.text(0.0, 1.03, "MISO MTEP24 unit costs -- basis varies by hazard (see annotations)",
-            fontsize=9,  transform=ax.transAxes, ha="left", va="bottom")
-
-    ax.legend(
-        loc="lower right", frameon=False, fontsize=8.5,
-        handles=[
-            mpatches.Patch(color=C_SUB_FAIL,  alpha=0.92,
-                           label="Substations -- failed (EDR $\\geq$ 0.5)"),
-            mpatches.Patch(color=C_SUB_EXP,   alpha=0.92,
-                           label="Substations -- exposed (EDR $<$ 0.5)"),
-            mpatches.Patch(color=C_LINE_FAIL,  alpha=0.92,
-                           label="Lines -- failed (EDR $\\geq$ 0.5)"),
-            mpatches.Patch(color=C_LINE_EXP,   alpha=0.92,
-                           label="Lines -- exposed (EDR $<$ 0.5)"),
+def _basis_with_coverage(row: pd.Series, kind: str) -> str:
+    coverage = np.asarray(
+        [
+            row[f"sub_{kind}_coverage_fraction"],
+            row[f"line_{kind}_coverage_fraction"],
         ],
-        handlelength=1.2, labelspacing=0.3,
+        dtype=float,
     )
+    if (
+        np.isinf(coverage).any()
+        or (coverage < 0).any()
+        or (coverage > 1).any()
+        or (kind == "aal" and np.isnan(coverage).any())
+    ):
+        raise ValueError(f"{row['hazard']} has invalid curve coverage")
+    labels = [f"{value:.2%}" if np.isfinite(value) else "not reported" for value in coverage]
+    return f"{row['basis_label']}\nCoverage: substations {labels[0]}, lines {labels[1]}"
 
-    ax2.barh(y - 0.18, mean_edr_sub  * 100, height=bar_h / 2.2,
-             color=C_SUB_FAIL, alpha=0.85)
-    ax2.barh(y + 0.18, mean_edr_line * 100, height=bar_h / 2.2,
-             color=C_LINE_FAIL, alpha=0.85)
 
-    for yi in y:
-        ax2.axhline(yi, color="gray", linewidth=0.3, alpha=0.3, zorder=0)
+def _complete_empty_components(frame: pd.DataFrame) -> pd.DataFrame:
+    frame = frame.copy()
+    for scope in ("sub", "line"):
+        for kind, unit in (("damage", "usd"), ("annualized_proxy", "usd_per_year")):
+            total = f"{scope}_{kind}_{unit}"
+            columns = [f"{scope}_{kind}_{group}_{unit}" for group in ("failed", "exposed")]
+            known = frame[total].notna()
+            # Empty categories are zero only when their sum agrees with a known subtotal.
+            parts = frame.loc[known, columns].fillna(0)
+            if not np.allclose(parts.sum(axis=1), frame.loc[known, total], rtol=1e-10, atol=1e-6):
+                raise ValueError(f"loss components do not match reported {total}")
+            frame.loc[known, columns] = parts
+    return frame
 
-    ax2.set_xscale("symlog", linthresh=1.0, linscale=0.5)
-    ax2.set_xticks([0, 1, 10, 100])
-    ax2.set_xticklabels(["0", "1", "10", "100"], fontsize=8)
-    ax2.set_yticks(y)
-    ax2.set_yticklabels([])
-    ax2.set_xlabel("Mean EDR (%)", fontsize=9)
-    ax2.set_xlim(0, max(mean_edr_sub.max(), mean_edr_line.max()) * 100 * 2.0)
-    ax2.set_ylim(-0.5, n - 0.5)
-    ax2.spines["top"].set_visible(False)
-    ax2.spines["right"].set_visible(False)
-    ax2.spines["left"].set_visible(False)
-    ax2.tick_params(left=False)
-    ax2.grid(True, axis="x", linestyle=":", linewidth=0.6, alpha=0.5)
-    ax2.text(0.0, 1.09, "Mean Expected Damage Ratio",
-             fontsize=11, transform=ax2.transAxes, ha="left", va="bottom")
-    ax2.text(0.0, 1.03, "Substations (dark) / Lines (light)",
-             fontsize=9,  transform=ax2.transAxes, ha="left", va="bottom")
 
-    FIGURE_DIR.mkdir(parents=True, exist_ok=True)
-    pdf_out = FIGURE_DIR / "ead_by_hazard.pdf"
-    png_out = FIGURE_DIR / "ead_by_hazard.png"
-    plt.savefig(pdf_out, bbox_inches="tight", facecolor="white")
-    plt.savefig(png_out, dpi=300, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+def _coverage_table(frame: pd.DataFrame) -> str:
+    """Render scientific support fractions from the plotted scalar inputs."""
+    groups = {
+        ResultKind.FULL_AAL.value: ("aal", "Curve integration"),
+        ResultKind.ANNUALIZED_PROXY.value: ("annualized_proxy", "Annualized proxy"),
+        ResultKind.SCENARIO_DAMAGE.value: ("damage", "Conditional damage"),
+    }
+    lines = [
+        r"\begin{table}[H]", r"\centering",
+        r"\caption{\textbf{Asset coverage of the reported physical losses.} Percentages use the full inventory of 11,094 substations and 13,908 lines. A dash means coverage was not reported. Unknown inputs are not treated as zero.}",
+        r"\label{tab:loss-coverage}", r"\footnotesize",
+        r"\begin{tabular}{@{}llrr@{}}", r"\hline",
+        r"\rowcolor{tableheader}",
+        r"Hazard & Quantity & Substations [\%] & Lines [\%] \\", r"\hline",
+    ]
+    for _, row in _ordered(frame).iterrows():
+        kind, label = groups[row["result_kind"]]
+        values = [row[f"{scope}_{kind}_coverage_fraction"] for scope in ("sub", "line")]
+        cells = [f"{value * 100:.2f}" if pd.notna(value) else "--" for value in values]
+        name = get_hazard_contract(row["hazard"]).display_name
+        lines.append(f"{name} & {label} & {cells[0]} & {cells[1]} " + r"\\")
+    lines.extend([r"\hline", r"\end{tabular}", r"\end{table}"])
+    return "\n".join(lines) + "\n"
 
-    log.info("wrote %s, %s", pdf_out.name, png_out.name)
-    log.info("\n%s", "=" * 95)
-    log.info("  PLOTTED EAD / EDR SUMMARY")
-    log.info("%s", "=" * 95)
-    log.info(
-        "  %-22s %12s %12s %12s %12s %12s %10s %10s %14s",
-        "Hazard",
-        "SubFail",
-        "SubExp",
-        "LineFail",
-        "LineExp",
-        "Total",
-        "+-1sigma",
-        "EDR_sub",
-        "EDR_line",
-    )
-    log.info("  %s", "-" * 105)
 
-    total_ead = 0.0
+def _draw_panel(
+    ax,
+    frame: pd.DataFrame,
+    *,
+    components: tuple[tuple[str, str], ...],
+    sigma_column: str | None,
+    scale: float,
+    title: str,
+    x_label: str,
+) -> None:
+    if frame.empty:
+        ax.text(
+            0.5,
+            0.5,
+            "No results in this evidence class",
+            transform=ax.transAxes,
+            ha="center",
+            va="center",
+        )
+        ax.set_axis_off()
+        return
 
-    for i, h in enumerate(hazards):
-        total_ead += total[i]
+    frame = _ordered(frame)
+    values = [frame[column].to_numpy(float) / scale for column, _ in components]
+    totals = np.sum(values, axis=0)
+    y = np.arange(len(frame))
+    left = np.zeros(len(frame))
 
-        log.info(
-            "  %-22s %12.3f %12.3f %12.3f %12.3f %12.3f %10.3f %9.2f%% %13.2f%%  [%s]",
-            labels[i],
-            sub_fail[i],
-            sub_exp[i],
-            line_fail[i],
-            line_exp[i],
-            total[i],
-            total_sigma[i],
-            mean_edr_sub[i] * 100,
-            mean_edr_line[i] * 100,
-            bases[i],
+    colors = (COLORS[0], COLORS[0], COLORS[1], COLORS[1]) if len(components) == 4 else COLORS
+    alphas = (1.0, EXPOSED_ALPHA, 1.0, EXPOSED_ALPHA) if len(components) == 4 else (1.0, 1.0)
+    for component, color, alpha in zip(components, colors, alphas):
+        column, label = component
+        component_values = frame[column].to_numpy(float) / scale
+        ax.barh(
+            y,
+            component_values,
+            left=left,
+            height=0.68,
+            color=color,
+            alpha=alpha,
+            label=label,
+        )
+        left += component_values
+
+    if sigma_column is not None:
+        sigma = frame[sigma_column].to_numpy(float) / scale
+        valid = np.isfinite(totals) & np.isfinite(sigma)
+        ax.errorbar(
+            totals[valid],
+            y[valid],
+            xerr=sigma[valid],
+            fmt="none",
+            color="#333333",
+            capsize=3,
+            linewidth=0.8,
         )
 
-    log.info("  %s", "-" * 105)
-    log.info("  %-22s %63.3f", "TOTAL EAD ($M/day)", total_ead)
-    log.info("%s\n", "=" * 95)
+    labels = [textwrap.fill(get_hazard_contract(hazard).display_name, width=19)
+              for hazard in frame["hazard"]]
+    ax.set_yticks(y)
+    ax.set_yticklabels(labels, fontsize=10)
+    ax.set_ylim(-0.6, len(frame) - 0.4)
+    ax.set_xlabel(x_label)
+    panel_label(ax, title)
+    ax.set_xscale("linear")
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=5, min_n_ticks=3))
+    ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
+    ax.grid(False, axis="y")
+    ax.set_axisbelow(True)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.tick_params(left=False)
+    ax.margins(x=0.1)
+    ax.set_xlim(left=0)
+    ax.text(1.025, 1.04, "Total", transform=ax.transAxes, fontsize=10,
+            fontweight="bold", ha="left", va="bottom")
+
+    for index, total in enumerate(totals):
+        value = f"{total:,.2f}" if np.isfinite(total) else "Unknown"
+        ax.text(1.025, index, value, transform=ax.get_yaxis_transform(),
+                fontsize=10, ha="left", va="center")
+        if not np.isfinite(total):
+            ax.plot([0], [index], marker="x", color="gray", ms=5)
+
+
+def main(*, model_dir: Path | None = None, output_dir: Path | None = None) -> int:
+    model_dir = HOTSPOTS_DIR if model_dir is None else Path(model_dir)
+    figure_dir = FIGURE_DIR if output_dir is None else Path(output_dir)
+    apply_style()
+    scalars_path = model_dir / "edr_scalars.parquet"
+    if not scalars_path.is_file():
+        raise FileNotFoundError(
+            f"{scalars_path.name} missing, run scripts/fragility.py first"
+        )
+
+    scalars = pd.read_parquet(scalars_path)
+    required = {
+        "hazard",
+        "result_kind",
+        "basis_label",
+        "probabilistic_total_eligible",
+        "sub_damage_failed_usd",
+        "sub_damage_exposed_usd",
+        "line_damage_failed_usd",
+        "line_damage_exposed_usd",
+        "total_damage_sigma_usd",
+        "sub_annualized_proxy_failed_usd_per_year",
+        "sub_annualized_proxy_exposed_usd_per_year",
+        "line_annualized_proxy_failed_usd_per_year",
+        "line_annualized_proxy_exposed_usd_per_year",
+        "total_annualized_proxy_sigma_usd_per_year",
+        "sub_edd_usd_per_day",
+        "line_edd_usd_per_day",
+        "sub_aal_coverage_fraction",
+        "line_aal_coverage_fraction",
+    }
+    required.update(
+        f"{scope}_{kind}_coverage_fraction"
+        for scope in ("sub", "line") for kind in ("damage", "annualized_proxy")
+    )
+    required.update(
+        f"{scope}_{kind}_{unit}"
+        for scope in ("sub", "line")
+        for kind, unit in (("damage", "usd"), ("annualized_proxy", "usd_per_year"))
+    )
+    missing = sorted(required - set(scalars.columns))
+    if missing:
+        raise ValueError(
+            f"{scalars_path} missing classified loss columns: {missing}"
+        )
+
+    scalars = _complete_empty_components(scalars)
+    curves = scalars[scalars["probabilistic_total_eligible"]].copy()
+    if not curves.empty:
+        curves["basis_label"] = curves.apply(
+            lambda row: _basis_with_coverage(row, "aal"),
+            axis=1,
+        )
+    proxies = scalars[
+        scalars["result_kind"] == ResultKind.ANNUALIZED_PROXY.value
+    ].copy()
+    scenarios = scalars[
+        scalars["result_kind"] == ResultKind.SCENARIO_DAMAGE.value
+    ].copy()
+    for frame, kind in ((proxies, "annualized_proxy"), (scenarios, "damage")):
+        if not frame.empty:
+            frame["basis_label"] = frame.apply(lambda row: _basis_with_coverage(row, kind), axis=1)
+
+    fig, axes = plt.subplots(3, 1, figsize=(FULL_WIDTH, 7.6), facecolor="white",
+                             height_ratios=(2, 4, 4))
+    _draw_panel(
+        axes[0],
+        curves,
+        components=(
+            ("sub_edd_usd_per_day", "Substations"),
+            ("line_edd_usd_per_day", "Lines"),
+        ),
+        sigma_column=None,
+        scale=1e6,
+        title="(a) Expected daily damage",
+        x_label="Expected daily damage [million USD/day]",
+    )
+    _draw_panel(
+        axes[1],
+        proxies,
+        components=(
+            (
+                "sub_annualized_proxy_failed_usd_per_year",
+                "Failed substations",
+            ),
+            (
+                "sub_annualized_proxy_exposed_usd_per_year",
+                "Substations below failure",
+            ),
+            (
+                "line_annualized_proxy_failed_usd_per_year",
+                "Failed lines",
+            ),
+            (
+                "line_annualized_proxy_exposed_usd_per_year",
+                "Lines below failure",
+            ),
+        ),
+        sigma_column="total_annualized_proxy_sigma_usd_per_year",
+        scale=1e6,
+        title="(b) Annualized proxies",
+        x_label="Annualized proxy [million USD/year]",
+    )
+    _draw_panel(
+        axes[2],
+        scenarios,
+        components=(
+            ("sub_damage_failed_usd", "Failed substations"),
+            ("sub_damage_exposed_usd", "Substations below failure"),
+            ("line_damage_failed_usd", "Failed lines"),
+            ("line_damage_exposed_usd", "Lines below failure"),
+        ),
+        sigma_column="total_damage_sigma_usd",
+        scale=1e9,
+        title="(c) Scenario damage",
+        x_label="Conditional damage [billion USD]",
+    )
+
+    _loss_legend(fig)
+    fig.subplots_adjust(left=0.22, right=0.86, top=0.95, bottom=0.20, hspace=0.90)
+    pdf_out, png_out = save_figure(fig, figure_dir / "loss_metrics_by_hazard")
+    (figure_dir / "loss_coverage.tex").write_text(_coverage_table(scalars))
+    log.info("wrote %s, %s", pdf_out.name, png_out.name)
     return 0
+
+
+def _loss_legend(fig) -> None:
+    handles = [
+        Patch(color=COLORS[0], label="Substations"),
+        Patch(color=COLORS[1], label="Transmission lines"),
+        Patch(color=CATEGORY_COLORS["gray"], label=rf"Failed (EDR $\geq$ {THRESHOLD:.2f})"),
+        Patch(color=CATEGORY_COLORS["gray"], alpha=EXPOSED_ALPHA,
+              label=rf"Below failure (0 $<$ EDR $<$ {THRESHOLD:.2f})"),
+        Line2D([], [], marker="x", ls="None", color=CATEGORY_COLORS["gray"], label="Unknown inputs"),
+        Line2D([], [], marker="|", color="#333333", linewidth=0.8, label="Perturbation SD"),
+    ]
+    legend = figure_legend(fig, handles, ncol=2)
+    legend.set_title("Failure classes apply to panels (b) and (c)", prop={"size": 10})
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ def sample_raster_at_points(
     nodata=None,
     batch_size: int = 50_000,
 ) -> gpd.GeoDataFrame:
-    """Sample a raster at point geometries; return gdf copy with `col_name` added.
+    """Sample a raster at point geometries. Return gdf copy with `col_name` added.
 
     Caller must ensure gdf is already in the raster's CRS. NoData -> NaN.
     """
@@ -44,33 +44,60 @@ def sample_raster_at_points(
     return out
 
 
-def nearest_value_from_points(
+def nearest_values_from_points(
     target: gpd.GeoDataFrame,
     source: gpd.GeoDataFrame,
-    value_col: str,
-    out_col: str,
+    column_map: dict[str, str],
 ) -> gpd.GeoDataFrame:
-    """For each target point take value_col from the nearest source point.
-
-    Both gdfs must share a projected (metric) CRS. BallTree-backed.
-    """
+    """Assign several columns from each nearest source point in one search."""
     from sklearn.neighbors import BallTree
 
     if target.crs != source.crs:
         raise ValueError(f"CRS mismatch: target={target.crs} source={source.crs}")
+    if not column_map:
+        raise ValueError("nearest column map must not be empty")
 
-    src_xy = np.array([(g.x, g.y) for g in source.geometry])
-    tgt_xy = np.array([(g.x, g.y) for g in target.geometry])
-    idx = (
+    missing = sorted(set(column_map) - set(source.columns))
+    if missing:
+        raise ValueError(f"nearest source missing columns: {missing}")
+    output_columns = list(column_map.values())
+    if len(output_columns) != len(set(output_columns)):
+        raise ValueError("nearest output column names must be unique")
+    overlap = sorted(set(output_columns) & set(target.columns))
+    if overlap:
+        raise ValueError(f"nearest target already has columns: {overlap}")
+
+    src_xy = np.array([(geometry.x, geometry.y) for geometry in source.geometry])
+    tgt_xy = np.array([(geometry.x, geometry.y) for geometry in target.geometry])
+    indices = (
         BallTree(src_xy, metric="euclidean")
         .query(tgt_xy, k=1, return_distance=False)
         .flatten()
     )
 
     out = target.copy()
-    out[out_col] = source[value_col].values[idx]
-    log.info("nearest %s -> %s on %d points", value_col, out_col, len(out))
+    for source_column, output_column in column_map.items():
+        out[output_column] = source[source_column].to_numpy()[indices]
+    log.info(
+        "nearest assigned %d columns on %d points",
+        len(column_map),
+        len(out),
+    )
     return out
+
+
+def nearest_value_from_points(
+    target: gpd.GeoDataFrame,
+    source: gpd.GeoDataFrame,
+    value_col: str,
+    out_col: str,
+) -> gpd.GeoDataFrame:
+    """Assign one column from each nearest source point."""
+    return nearest_values_from_points(
+        target,
+        source,
+        {value_col: out_col},
+    )
 
 
 def aggregate_to_lines(
@@ -79,7 +106,7 @@ def aggregate_to_lines(
     *,
     prefix: str | None = None,
 ) -> pd.DataFrame:
-    """Group node values by line_id; return {prefix}_mean/_max/_p95 columns."""
+    """Group node values by line_id and return summary columns."""
     prefix = prefix or value_col
     return (
         nodes.dropna(subset=[value_col])
@@ -95,7 +122,7 @@ def aggregate_to_lines(
 
 
 def _main() -> int:
-    log.info("raster utils: import from a script; nothing to run standalone")
+    log.info("raster utils: import from a script, nothing to run standalone")
     return 0
 
 

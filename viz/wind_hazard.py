@@ -268,7 +268,7 @@ def main() -> int:
     ax.text(
         0.0,
         1.04,
-        "NOAA TC wind exceedances — 100-year return period",
+        "TC wind from Bloemendaal modeling, 1% exceedance",
         fontsize=10,
         transform=ax.transAxes,
     )

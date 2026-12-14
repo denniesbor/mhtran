@@ -1,7 +1,8 @@
 # pyproject.toml
 # Role: build metadata and packaging config for the mh project
 # Author: Dennies Bor
-# Description: flat layout; conda owns runtime deps, only `configs` is a real package
+# Description: flat package layout. Conda owns runtime dependencies.
+#              Only `configs` exposes shared configuration.
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]
@@ -36,4 +37,12 @@ py-modules = ["run_pipeline", "run_viz"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["configs*", "utils*", "scripts*"]
+include = ["configs*", "utils*", "scripts*", "preprocess*", "viz*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["--strict-config", "--strict-markers"]
+markers = [
+    "archive: inspect a local archive artifact when it is available",
+]

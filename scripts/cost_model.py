@@ -3,18 +3,24 @@
 # Author: Dennies Bor
 # Description: snaps voltage to standard classes, applies unit-cost tables,
 #              writes data/hotspots/{subs,lines}_cost.parquet.
-#              Downstream scripts join on SS_ID / line index to get
+#              Downstream scripts join on SS_ID and line name to get
 #              replacement_cost_usd and asset_class.
 
 from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 import numpy as np
 
-from configs import HOTSPOTS_DIR, get_logger
-from utils import load_lines, load_subs
+from configs import HOTSPOTS_DIR, NETWORK_DIR, get_logger
+from utils import (
+    ArtifactSet,
+    atomic_write_parquet,
+    load_lines,
+    load_subs,
+)
 
 log = get_logger("cost_model")
 
@@ -45,13 +51,29 @@ SUBS_OUT  = HOTSPOTS_DIR / "subs_cost.parquet"
 LINES_OUT = HOTSPOTS_DIR / "lines_cost.parquet"
 
 
+def _output_paths(output_dir: Path | None) -> tuple[Path, Path]:
+    if output_dir is None:
+        return SUBS_OUT, LINES_OUT
+    return output_dir / SUBS_OUT.name, output_dir / LINES_OUT.name
+
+
+def _artifacts(output_dir: Path | None = None) -> ArtifactSet:
+    return ArtifactSet.for_module(
+        __file__,
+        outputs=_output_paths(output_dir),
+        dependencies=(NETWORK_DIR,),
+    )
+
+
 def snap_voltage(v_kv: float) -> int:
     return int(VOLT_KEYS[np.argmin(np.abs(VOLT_KEYS - v_kv))])
 
 
-def main(*, force: bool = False) -> int:
-    if not force and SUBS_OUT.exists() and LINES_OUT.exists():
-        log.info("outputs exist; use --force to recompute")
+def main(*, force: bool = False, output_dir: Path | None = None) -> int:
+    subs_out, lines_out = _output_paths(output_dir)
+    artifacts = _artifacts(output_dir)
+    if not force and artifacts.is_current():
+        log.info("outputs current from dependency manifest")
         return 0
 
     subs  = load_subs()
@@ -70,9 +92,9 @@ def main(*, force: bool = False) -> int:
         lambda v: "sub_lv" if v <= 161 else ("sub_mv" if v <= 345 else "sub_hv")
     )
 
-    HOTSPOTS_DIR.mkdir(parents=True, exist_ok=True)
-    subs.to_parquet(SUBS_OUT)
-    lines.to_parquet(LINES_OUT)
+    atomic_write_parquet(subs, subs_out)
+    atomic_write_parquet(lines, lines_out)
+    artifacts.write_manifest()
 
     log.info(
         "lines: %d | $%.2fB",
@@ -88,12 +110,17 @@ def main(*, force: bool = False) -> int:
         "total: $%.2fB",
         (lines["replacement_cost_usd"].sum() + subs["replacement_cost_usd"].sum()) / 1e9,
     )
-    log.info("wrote %s, %s", SUBS_OUT.name, LINES_OUT.name)
+    log.info("wrote %s, %s", subs_out, lines_out)
     return 0
 
 
-if __name__ == "__main__":
+def cli() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--output-dir", type=Path)
     a = ap.parse_args()
-    sys.exit(main(force=a.force))
+    sys.exit(main(force=a.force, output_dir=a.output_dir))
+
+
+if __name__ == "__main__":
+    cli()

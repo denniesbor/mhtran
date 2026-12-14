@@ -7,10 +7,18 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.artist import Artist
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
+from matplotlib.legend import Legend
 
 # configs/settings.py -> parents[1] is the project root
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +52,42 @@ LOG_DIR.mkdir(parents=True, exist_ok=True)
 NETWORK_DIR = DATA_DIR / "network"
 NETWORK_DIR.mkdir(parents=True, exist_ok=True)
 
+_CAPTURED_LOG_EVENTS: ContextVar[list[dict[str, str]] | None] = ContextVar(
+    "captured_log_events",
+    default=None,
+)
+
+
+class _CaptureHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        events = _CAPTURED_LOG_EVENTS.get()
+        if events is None or record.levelno < logging.WARNING:
+            return
+        events.append(
+            {
+                "created_at": datetime.fromtimestamp(
+                    record.created,
+                    tz=timezone.utc,
+                ).isoformat(),
+                "level": record.levelname,
+                "logger": record.name,
+                "message": record.getMessage(),
+            }
+        )
+
+
+_CAPTURE_HANDLER = _CaptureHandler()
+
+
+@contextmanager
+def capture_log_events() -> Iterator[list[dict[str, str]]]:
+    events: list[dict[str, str]] = []
+    token = _CAPTURED_LOG_EVENTS.set(events)
+    try:
+        yield events
+    finally:
+        _CAPTURED_LOG_EVENTS.reset(token)
+
 
 def get_logger(name: str | None = None, level: int = logging.INFO) -> logging.Logger:
     """Return a logger writing to LOG_DIR/<name>_<YYYY-MM-DD>.log and stdout.
@@ -56,6 +100,8 @@ def get_logger(name: str | None = None, level: int = logging.INFO) -> logging.Lo
 
     logger = logging.getLogger(name)
     if logger.handlers:
+        if _CAPTURE_HANDLER not in logger.handlers:
+            logger.addHandler(_CAPTURE_HANDLER)
         return logger
 
     logger.setLevel(level)
@@ -69,12 +115,23 @@ def get_logger(name: str | None = None, level: int = logging.INFO) -> logging.Lo
     sh.setFormatter(fmt)
     logger.addHandler(fh)
     logger.addHandler(sh)
+    logger.addHandler(_CAPTURE_HANDLER)
     logger.propagate = False
     return logger
 
 
+FULL_WIDTH = 7.9
+FIGURE_DPI = 300
+COLORS = {
+    "blue": "#0072B2", "vermillion": "#D55E00", "orange": "#E69F00",
+    "green": "#009E73", "purple": "#CC79A7", "sky": "#56B4E9",
+    "gray": "#7F7F7F",
+}
+ORDERED_COLORS = ("#482878", "#31688E", "#1F9E89", "#B8DE29")
+
+
 def apply_style() -> None:
-    """Apply Times New Roman serif defaults to rcParams."""
+    """Apply the shared publication theme."""
     plt.rcParams.update(
         {
             "font.family": "serif",
@@ -83,8 +140,49 @@ def apply_style() -> None:
             "mathtext.rm": "Times New Roman",
             "mathtext.it": "Times New Roman:italic",
             "mathtext.bf": "Times New Roman:bold",
+            "font.size": 11,
+            "axes.labelsize": 12,
+            "axes.titlesize": 12,
+            "axes.linewidth": 0.8,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.grid": True,
+            "grid.alpha": 0.3,
+            "grid.linewidth": 0.5,
+            "xtick.labelsize": 10,
+            "ytick.labelsize": 10,
+            "legend.fontsize": 10,
+            "legend.frameon": False,
+            "savefig.dpi": FIGURE_DPI,
+            "savefig.facecolor": "white",
+            "pdf.fonttype": 42,
+            "ps.fonttype": 42,
         }
     )
+
+
+def panel_label(ax: Axes, text: str) -> None:
+    """Place a panel letter and title above its axes."""
+    ax.text(0, 1.04, text, transform=ax.transAxes, fontsize=12,
+            fontweight="bold", ha="left", va="bottom")
+
+
+def figure_legend(fig: Figure, handles: list[Artist], ncol: int = 2) -> Legend:
+    """Place a shared legend beneath the panels."""
+    return fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.005),
+                      ncol=ncol, frameon=False, columnspacing=1.2, handletextpad=0.4)
+
+
+def save_figure(fig: Figure, stem: Path) -> tuple[Path, Path]:
+    """Export matching PDF and PNG files without PDF timestamps."""
+    stem = Path(stem)
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    pdf, png = stem.with_suffix(".pdf"), stem.with_suffix(".png")
+    fig.savefig(pdf, dpi=FIGURE_DPI, facecolor="white",
+                metadata={"CreationDate": None, "ModDate": None})
+    fig.savefig(png, dpi=FIGURE_DPI, facecolor="white")
+    plt.close(fig)
+    return pdf, png
 
 
 def _main() -> int:

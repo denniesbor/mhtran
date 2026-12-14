@@ -12,6 +12,14 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
+from .risk import EARTHQUAKE_PGA_LEVELS_G
+from .risk import FLOOD_RETURN_PERIODS_YEARS
+from .risk import earthquake_line_rate_column
+from .risk import earthquake_pga_rate_column
+from .risk import flood_depth_column
+from .risk import flood_line_depth_column
+from .risk import return_period_to_annual_exceedance_rate
+
 THRESHOLD = 0.50
 
 FRAGILITY: dict[tuple[str, str], dict] = {
@@ -198,7 +206,7 @@ FRAGILITY: dict[tuple[str, str], dict] = {
         'im': 'landslide_suscept', 'type': 'scenario', 'source': 'USGS Belair 2024 / Scenario',
         'states': ['Complete'], 'theta': [50], 'beta': [0.5], 'dr': [0.80],
     },
-    # FZG (SPIA index 0-5, 50-yr RP; discrete lookup per Coburn et al. 2024)
+    # FZG (SPIA index 0-5, 50-yr RP, discrete lookup per Coburn et al. 2024)
     ('sub_lv', 'fzg'): {
         'im': 'spi', 'type': 'lookup',
         'source': 'Coburn et al. 2024 / Sperry-Piltz Ice Accumulation index',
@@ -236,6 +244,15 @@ HAZARD_CONFIG: dict[str, dict] = {
         "line_im_col":  "sa_mean",
         "rate_col":     None,
         "im_transform": None,
+        "curve_kind":   "rate_at_intensity",
+        "sub_curve_points": tuple(
+            (earthquake_pga_rate_column(level), level)
+            for level in EARTHQUAKE_PGA_LEVELS_G
+        ),
+        "line_curve_points": tuple(
+            (earthquake_line_rate_column(level), level)
+            for level in EARTHQUAKE_PGA_LEVELS_G
+        ),
     },
     "flood": {
         "subs_file":    "subs_flood",
@@ -244,6 +261,21 @@ HAZARD_CONFIG: dict[str, dict] = {
         "line_im_col":  "flood_mean",
         "rate_col":     None,
         "im_transform": None,
+        "curve_kind":   "intensity_at_rate",
+        "sub_curve_points": tuple(
+            (
+                flood_depth_column(period),
+                return_period_to_annual_exceedance_rate(period),
+            )
+            for period in FLOOD_RETURN_PERIODS_YEARS
+        ),
+        "line_curve_points": tuple(
+            (
+                flood_line_depth_column(period),
+                return_period_to_annual_exceedance_rate(period),
+            )
+            for period in FLOOD_RETURN_PERIODS_YEARS
+        ),
     },
     "landslide": {
         "subs_file":    "subs_landslide",
@@ -282,7 +314,7 @@ HAZARD_CONFIG: dict[str, dict] = {
         "lines_file":   "lines_hail",
         "sub_im_col":   "hail_maxmag",
         "line_im_col":  "hail_maxmag_mean",
-        "rate_col":     "hail_rate",
+        "rate_col":     {"sub": "hail_rate", "line": "hail_rate_mean"},
         "im_transform": None,
     },
     "tornado": {
@@ -290,7 +322,7 @@ HAZARD_CONFIG: dict[str, dict] = {
         "lines_file":   "lines_tornado",
         "sub_im_col":   "max_mag",
         "line_im_col":  "max_mag",
-        "rate_col":     "annual_hit_rate",
+        "rate_col":     {"sub": "annual_hit_rate", "line": "annual_hit_rate"},
         "im_transform": lambda x: _EF_TO_MS.get(int(x), 0),
     },
     "fzg": {
@@ -316,9 +348,12 @@ def expected_damage_ratio(im_val: float, frag: dict) -> float:
     return sum(frag["dr"][i] * (p[i] - p[i + 1]) for i in range(n))
 
 
-def compute_edr(im_val, asset_class: str, hazard: str) -> float:
+def compute_edr(im_val: float | None, asset_class: str, hazard: str) -> float:
+    """Preserve unknown intensity while retaining zero for genuine zero input."""
+    if pd.isna(im_val):
+        return np.nan
     frag = FRAGILITY.get((asset_class, hazard))
-    if frag is None or pd.isna(im_val):
+    if frag is None:
         return 0.0
     if frag.get("type") == "lookup":
         try:

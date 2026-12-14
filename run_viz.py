@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import argparse
 import sys
+from pathlib import Path
 
 import viz.ead_hazard              as ead_hazard
 import viz.network_assets          as network_assets
@@ -22,23 +24,36 @@ from configs import get_logger
 log = get_logger("run_viz")
 
 
-def main() -> int:
+def main(
+    *, hotspots_dir: Path | None = None, economics_dir: Path | None = None,
+    population_file: Path | None = None, output_dir: Path | None = None,
+    only: list[str] | None = None,
+) -> int:
+    model = {"model_dir": hotspots_dir, "output_dir": output_dir}
+    economic = {"model_dir": economics_dir if economics_dir is not None else hotspots_dir,
+                "output_dir": output_dir}
     steps = [
-        ("network_assets",        network_assets.main),
-        ("fragility_curves",      fragility_curves.main),
-        ("multihazard_combined",  multihazard_combined.main),
-        ("spatial_ead",           spatial_ead.main),
-        ("ead_hazard",            ead_hazard.main),
-        ("pop_choropleth",        pop_choropleth.main),
-        ("io_sector_loss",        io_sector_loss.main),
-        ("io_sector_loss_dodged", io_sector_loss_dodged.main),
+        ("framework", network_assets.framework, {"output_dir": output_dir}),
+        ("network_assets", network_assets.main, {"output_dir": output_dir}),
+        ("fragility_curves", fragility_curves.main, {"output_dir": output_dir}),
+        ("multihazard_combined", multihazard_combined.main, model),
+        ("spatial_damage", spatial_ead.main, model),
+        ("loss_metrics", ead_hazard.main, model),
+        ("pop_choropleth", pop_choropleth.main, {**model, "population_file": population_file}),
+        ("io_sector_loss", io_sector_loss.main, economic),
+        ("io_sector_loss_dodged", io_sector_loss_dodged.main, economic),
     ]
+    if only is not None:
+        unknown = set(only) - {name for name, _, _ in steps}
+        if unknown:
+            raise ValueError(f"unknown figure names: {sorted(unknown)}")
+        steps = [step for step in steps if step[0] in only]
 
     failed = []
-    for name, fn in steps:
-        log.info("=== %s ===", name)
+    for name, fn, arguments in steps:
+        log.info("rendering %s", name)
         try:
-            rc = fn()
+            rc = fn(**arguments)
             if rc not in (0, None):
                 log.error("%s returned non-zero exit code %d", name, rc)
                 failed.append(name)
@@ -55,7 +70,14 @@ def main() -> int:
 
 
 def cli() -> None:
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description="Render transmission network and hazard figures.")
+    parser.add_argument("--hotspots-dir", type=Path)
+    parser.add_argument("--economics-dir", type=Path)
+    parser.add_argument("--population-file", type=Path)
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--only", nargs="+", metavar="FIGURE")
+    arguments = parser.parse_args()
+    sys.exit(main(**vars(arguments)))
 
 
 if __name__ == "__main__":

@@ -9,11 +9,12 @@ from __future__ import annotations
 import argparse
 import sys
 
-import numpy as np
 import rasterio
 
-from configs import HOTSPOTS_DIR, get_logger
+from configs import HAZARDS_DIR, HOTSPOTS_DIR, NETWORK_DIR, get_logger
 from utils import (
+    ArtifactSet,
+    atomic_write_parquet,
     aggregate_to_lines,
     load_landslide_rasters,
     load_lines,
@@ -30,6 +31,15 @@ LINES_OUT = HOTSPOTS_DIR / "lines_landslide.parquet"
 extract_rasters = False
 
 
+def _artifacts() -> ArtifactSet:
+    return ArtifactSet.for_module(
+        __file__,
+        outputs=(SUBS_OUT, LINES_OUT),
+        dependencies=(NETWORK_DIR, HAZARDS_DIR / "landslide"),
+        parameters={"extract_rasters": extract_rasters},
+    )
+
+
 def _raster_meta(path):
     """Return raster CRS and nodata value."""
     with rasterio.open(path) as src:
@@ -38,8 +48,9 @@ def _raster_meta(path):
 
 
 def main(*, force: bool = False) -> int:
-    if not force and SUBS_OUT.exists() and LINES_OUT.exists():
-        log.info("outputs exist; use --force to recompute")
+    artifacts = _artifacts()
+    if not force and artifacts.is_current():
+        log.info("outputs current from dependency manifest")
         return 0
 
     n10_raster, lw_raster = load_landslide_rasters(extract=extract_rasters)
@@ -74,8 +85,9 @@ def main(*, force: bool = False) -> int:
     lines_ls = lines_ls.join(line_agg, on="line_id")
 
     HOTSPOTS_DIR.mkdir(parents=True, exist_ok=True)
-    subs_ls.to_parquet(SUBS_OUT)
-    lines_ls.to_parquet(LINES_OUT)
+    atomic_write_parquet(subs_ls, SUBS_OUT)
+    atomic_write_parquet(lines_ls, LINES_OUT)
+    artifacts.write_manifest()
 
     p95_sub = subs_ls["ls_susc"].quantile(0.95)
     p95_line = lines_ls["ls_p95"].quantile(0.95)

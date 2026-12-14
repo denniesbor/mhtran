@@ -1,7 +1,15 @@
 # utils/__init__.py
-# Role: utils package init; re-exports loaders + pure compute helpers
+# Role: package interface for shared utilities
 # Author: Dennies Bor
+# Description: re-exports artifact, data, geometry, raster, and risk helpers.
 
+from .artifacts import (
+    ArtifactSet,
+    atomic_output_path,
+    atomic_write_json,
+    atomic_write_parquet,
+    runtime_versions,
+)
 from .fragility import (
     FRAGILITY,
     HAZARD_CONFIG,
@@ -10,13 +18,19 @@ from .fragility import (
     expected_damage_ratio,
     p_exceedance,
 )
-from .geom import conus_mask, conus_polygon, fill_towers_with_synthetic, match_towers_to_lines
+from .geom import (
+    conus_mask,
+    conus_polygon,
+    fill_towers_with_synthetic,
+    match_towers_to_lines,
+)
 from .load_data import (
     load_aqueduct_rp,
     load_lines,
     load_nodes,
     load_subs,
     load_landslide_rasters,
+    load_seismic_pga_curves,
     load_seismic_pga_map,
     load_wildfire_rasters,
     load_hail_rasters,
@@ -31,10 +45,47 @@ from .geomag import load_efield_grid
 from .raster import (
     aggregate_to_lines,
     nearest_value_from_points,
+    nearest_values_from_points,
     sample_raster_at_points,
+)
+from .risk import (
+    DAYS_PER_YEAR,
+    EARTHQUAKE_PGA_LEVELS_G,
+    FLOOD_RETURN_PERIODS_YEARS,
+    HAZARD_REGISTRY,
+    RISK_CONTRACT_VERSION,
+    AnnualizationMethod,
+    CurveInterpolation,
+    FrequentTailPolicy,
+    HazardRiskContract,
+    LossCurveIntegral,
+    ProbabilityBasis,
+    RareTailPolicy,
+    ResultKind,
+    aal_to_edd,
+    annualize_catalog_loss,
+    annualize_rate_proxy,
+    annualize_return_period_proxy,
+    earthquake_line_rate_column,
+    earthquake_pga_rate_column,
+    flood_depth_column,
+    flood_line_depth_column,
+    get_hazard_contract,
+    integrate_loss_curve,
+    normalize_legacy_loss_columns,
+    poisson_exceedance_probability,
+    poisson_probability_to_annual_rate,
+    return_period_to_annual_exceedance_rate,
+    risk_contract_manifest,
+    validate_hazard_registry,
 )
 
 __all__ = [
+    "ArtifactSet",
+    "atomic_output_path",
+    "atomic_write_json",
+    "atomic_write_parquet",
+    "runtime_versions",
     "FRAGILITY",
     "HAZARD_CONFIG",
     "THRESHOLD",
@@ -51,8 +102,10 @@ __all__ = [
     "match_towers_to_lines",
     "sample_raster_at_points",
     "nearest_value_from_points",
+    "nearest_values_from_points",
     "aggregate_to_lines",
     "load_landslide_rasters",
+    "load_seismic_pga_curves",
     "load_seismic_pga_map",
     "load_wildfire_rasters",
     "load_hail_rasters",
@@ -63,4 +116,33 @@ __all__ = [
     "load_fzg_atlas",
     "load_states",
     "load_efield_grid",
+    "DAYS_PER_YEAR",
+    "EARTHQUAKE_PGA_LEVELS_G",
+    "FLOOD_RETURN_PERIODS_YEARS",
+    "HAZARD_REGISTRY",
+    "RISK_CONTRACT_VERSION",
+    "AnnualizationMethod",
+    "CurveInterpolation",
+    "FrequentTailPolicy",
+    "HazardRiskContract",
+    "LossCurveIntegral",
+    "ProbabilityBasis",
+    "RareTailPolicy",
+    "ResultKind",
+    "aal_to_edd",
+    "annualize_catalog_loss",
+    "annualize_rate_proxy",
+    "annualize_return_period_proxy",
+    "earthquake_line_rate_column",
+    "earthquake_pga_rate_column",
+    "flood_depth_column",
+    "flood_line_depth_column",
+    "get_hazard_contract",
+    "integrate_loss_curve",
+    "normalize_legacy_loss_columns",
+    "poisson_exceedance_probability",
+    "poisson_probability_to_annual_rate",
+    "return_period_to_annual_exceedance_rate",
+    "risk_contract_manifest",
+    "validate_hazard_registry",
 ]

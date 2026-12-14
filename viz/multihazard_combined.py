@@ -1,11 +1,13 @@
 # viz/multihazard_combined.py
-# Role: 5x2 panel of all 10 hazard exposure maps (spatial_ead layout technique)
+# Role: ten hazard exposure maps with an equal projected aspect
 # Author: Dennies Bor
+# Description: compact national panels with external intensity scales.
 
 from __future__ import annotations
 
 import string
 import sys
+from pathlib import Path
 from functools import lru_cache
 
 import cartopy.crs as ccrs
@@ -18,16 +20,28 @@ import numpy as np
 import pandas as pd
 import rasterio
 from matplotlib.collections import LineCollection
-from matplotlib.colors import BoundaryNorm, ListedColormap
+from matplotlib.colors import BoundaryNorm
+from matplotlib.colors import ListedColormap
 from matplotlib.lines import Line2D
-from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 from rasterio.enums import Resampling
-from rasterio.warp import calculate_default_transform, reproject, transform_bounds
+from rasterio.warp import calculate_default_transform
+from rasterio.warp import reproject
+from rasterio.warp import transform_bounds
 from scipy.interpolate import griddata
 from scipy.ndimage import gaussian_filter
 from scipy.stats import gaussian_kde
 
-from configs import FIGURE_DIR, HOTSPOTS_DIR, WGS84, apply_style, get_logger
+from configs import COLORS
+from configs import FIGURE_DIR
+from configs import FULL_WIDTH
+from configs import HOTSPOTS_DIR
+from configs import ORDERED_COLORS
+from configs import WGS84
+from configs import apply_style
+from configs import figure_legend
+from configs import get_logger
+from configs import panel_label
+from configs import save_figure
 from utils import (
     conus_mask,
     load_aqueduct_rp,
@@ -49,10 +63,11 @@ log = get_logger("viz_multihazard_combined")
 
 PROJ      = ccrs.LambertConformal(central_longitude=-97, central_latitude=38)
 PC        = ccrs.PlateCarree()
-EXTENT    = [-123, -66, 22, 50]
+EXTENT    = [-125, -66, 24, 50]
 HV_KV     = 345.0
-LINE_C    = "#DAA520"
+LINE_C    = COLORS["gray"]
 GEOMAG_RP = 100
+RASTER_DISPLAY_PIXELS = 1600
 
 LIGHTNING_RASTER = HOTSPOTS_DIR / "lightning_annual_rate_4326.tif"
 
@@ -76,14 +91,10 @@ NAME_TO_USPS = {
     "Washington":"WA","West Virginia":"WV","Wisconsin":"WI","Wyoming":"WY",
 }
 
-EF_COLORS = ["#fee08b", "#f46d43", "#d73027", "#7f0000"]
+EF_COLORS = ORDERED_COLORS
 
 PANEL_LABELS = list(string.ascii_lowercase)
 
-
-# ------------------------------------------------------------------
-# Colormaps
-# ------------------------------------------------------------------
 
 def _cmap(name, stops):
     cm = mcolors.LinearSegmentedColormap.from_list(name, stops, N=256)
@@ -92,7 +103,7 @@ def _cmap(name, stops):
 
 
 def _trimmed_cmap(name="YlOrRd", cut_low=0.05):
-    base = plt.cm.get_cmap(name)
+    base = plt.get_cmap(name)
     colors = base(np.linspace(cut_low, 1.0, 256))
     return mcolors.LinearSegmentedColormap.from_list(f"{name}_trim", colors)
 
@@ -130,15 +141,11 @@ def _panel_norm_cmap(p):
     return CMAPS[key], norm_cls(vmin=p["vmin"], vmax=p["vmax"])
 
 
-# ------------------------------------------------------------------
-# Panel metadata  (order matches spatial_ead.py HAZARDS)
-# ------------------------------------------------------------------
-
 PANELS = [
     {
-        "key": "seismic", "title": "Seismic",
+        "key": "seismic", "title": "Earthquake",
         "subtitle": "USGS NSHM, 475-yr return period",
-        "cb_label": "PGA (g)",
+        "cb_label": "PGA [g]",
         "cb_ticks": [0.01, 0.1, 1.0], "cb_tlabs": ["0.01", "0.1", "1.0"],
         "vmin": 0.01, "vmax": 1.0, "log": True,
         "sub_col": "pga_475", "line_col": "sa_p95",
@@ -146,7 +153,7 @@ PANELS = [
     {
         "key": "flood", "title": "Flood",
         "subtitle": "Aqueduct GFM, 100-yr return period",
-        "cb_label": "Depth (m)",
+        "cb_label": "Depth [m]",
         "cb_ticks": [0.1, 1, 10, 30], "cb_tlabs": ["0.1", "1", "10", "30"],
         "vmin": 0.1, "vmax": 30, "log": True,
         "sub_col": "flood_depth_m", "line_col": "flood_p95",
@@ -154,7 +161,7 @@ PANELS = [
     {
         "key": "landslide", "title": "Landslide",
         "subtitle": "USGS combined susceptibility",
-        "cb_label": "Susceptibility (0–81)",
+        "cb_label": "Susceptibility [0-81]",
         "cb_ticks": [0, 20, 40, 60, 81], "cb_tlabs": ["0", "20", "40", "60", "81"],
         "vmin": 0, "vmax": 81, "log": False,
         "sub_col": "ls_susc", "line_col": "ls_p95",
@@ -162,15 +169,15 @@ PANELS = [
     {
         "key": "wildfire", "title": "Wildfire",
         "subtitle": "USFS WHP 2023, continuous score",
-        "cb_label": "WHP (count)",
+        "cb_label": "Hazard potential [score]",
         "cb_ticks": [50, 200, 500, 2000, 18000], "cb_tlabs": ["50", "200", "500", "2k", "18k"],
         "vmin": 50, "vmax": 18176, "log": True,
         "sub_col": "whp_cnt", "line_col": "whp_p95",
     },
     {
-        "key": "wind", "title": "TC wind",
-        "subtitle": "NOAA TC exceedances, 100-yr return period",
-        "cb_label": "Wind speed (m/s)",
+        "key": "wind", "title": "Tropical cyclone wind",
+        "subtitle": "TC wind from Bloemendaal modeling, 1% exceedance",
+        "cb_label": "Wind speed [m/s]",
         "cb_ticks": [20, 30, 40, 50, 55], "cb_tlabs": ["20", "30", "40", "50", "55"],
         "vmin": 20, "vmax": 55, "log": False,
         "sub_col": "pe_1pct_maxwind_ms", "line_col": "wind_p95",
@@ -178,21 +185,21 @@ PANELS = [
     {
         "key": "hail", "title": "Hail",
         "subtitle": "NOAA hail climatology, events ≥1 in (10 km grid)",
-        "cb_label": "Hail rate (events/yr)",
+        "cb_label": "Hail rate [events/year]",
         "cb_ticks": [0.01, 0.1, 0.5, 1.0, 3.0], "cb_tlabs": ["0.01", "0.1", "0.5", "1", "3"],
         "vmin": 0.01, "vmax": 3.0, "log": True,
         "sub_col": "hail_rate", "line_col": "hail_rate_p95",
     },
     {
         "key": "tornado", "title": "Tornado",
-        "subtitle": "SPC tornado tracks, EF2+ exposure (1996–present)",
+        "subtitle": "SPC tornado tracks, EF2+ exposure (1996-2024)",
         "cb_label": "Tornado density",
         "cb_ticks": [0, 0.5, 1.0], "cb_tlabs": ["Low", "Med", "High"],
         "vmin": 0.0, "vmax": 1.0, "log": False,
         "sub_col": "annual_ef2plus_rate", "line_col": "annual_ef2plus_rate",
     },
     {
-        "key": "fzg", "title": "FZG (Freezing rain + wind)",
+        "key": "fzg", "title": "Freezing rain and wind",
         "subtitle": "SPIA index, 50-yr return period (Coburn et al. 2024)",
         "cb_label": "SPIA index",
         "cb_ticks": [0, 1, 2, 3, 4, 5], "cb_tlabs": ["0", "1", "2", "3", "4", "5"],
@@ -202,25 +209,21 @@ PANELS = [
     {
         "key": "lightning", "title": "Lightning",
         "subtitle": "NASA LIS/OTD annual climatology",
-        "cb_label": "Flashes/km²/yr",
+        "cb_label": "Flash rate [km$^{-2}$ year$^{-1}$]",
         "cb_ticks": [0, 10, 20, 26, 33], "cb_tlabs": ["0", "10", "20", "26", "33"],
         "vmin": 0, "vmax": 33, "log": False,
         "sub_col": "ltng_rate", "line_col": "ltng_p95",
     },
     {
-        "key": "geomag", "title": "Geomagnetic",
+        "key": "geomag", "title": "Geomagnetic storm",
         "subtitle": f"Geoelectric field, {GEOMAG_RP}-yr return period",
-        "cb_label": "E-field (V/km)",
+        "cb_label": "Electric field [V/km]",
         "cb_ticks": [0.1, 1, 5, 10, 25], "cb_tlabs": ["0.1", "1", "5", "10", "25"],
         "vmin": 0.01, "vmax": 25.0, "log": True,
         "sub_col": None, "line_col": None,
     },
 ]
 
-
-# ------------------------------------------------------------------
-# Shared HV grid helpers
-# ------------------------------------------------------------------
 
 def _is_missing(v):
     try:
@@ -269,12 +272,8 @@ def _hv_grid_4326():
     return hv_subs.to_crs(WGS84), hv_lines.to_crs(WGS84)
 
 
-# ------------------------------------------------------------------
-# Background renderers
-# ------------------------------------------------------------------
-
 def _warp_raster(path, scale, dst_transform=None, dst_shape=None):
-    with rasterio.open(path) as src:
+    with rasterio.Env(GDAL_CACHEMAX=256 * 1024 * 1024), rasterio.open(path) as src:
         nodata = src.nodata if src.nodata is not None else 2147483647
         if dst_transform is None:
             dst_transform, w, h = calculate_default_transform(
@@ -282,6 +281,12 @@ def _warp_raster(path, scale, dst_transform=None, dst_shape=None):
                 max(1, src.width // scale), max(1, src.height // scale),
                 *src.bounds,
             )
+            factor = max(1.0, w / RASTER_DISPLAY_PIXELS, h / RASTER_DISPLAY_PIXELS)
+            if factor > 1:
+                width = max(1, int(np.ceil(w / factor)))
+                height = max(1, int(np.ceil(h / factor)))
+                dst_transform *= rasterio.Affine.scale(w / width, h / height)
+                w, h = width, height
             dst_shape = (h, w)
         data = np.full(dst_shape, np.nan, dtype=float)
         reproject(
@@ -297,7 +302,7 @@ def _warp_raster(path, scale, dst_transform=None, dst_shape=None):
 
 
 def _bg_seismic(ax, cmap, norm):
-    pga = load_seismic_pga_map().to_crs(WGS84)
+    pga = load_seismic_pga_map(extract=False).to_crs(WGS84)
     pts = np.array([(g.x, g.y) for g in pga.geometry])
     vals = pga["475"].values
     gx = np.linspace(EXTENT[0], EXTENT[1], 500)
@@ -330,7 +335,7 @@ def _bg_flood(ax, cmap, norm):
 
 
 def _bg_landslide(ax, cmap, norm):
-    n10_path, lw_path = load_landslide_rasters()
+    n10_path, lw_path = load_landslide_rasters(extract=False)
     n10, extent_img, transform, shape = _warp_raster(n10_path, scale=8)
     lw, _, _, _ = _warp_raster(lw_path, scale=8, dst_transform=transform, dst_shape=shape)
     with np.errstate(invalid="ignore"):
@@ -342,7 +347,7 @@ def _bg_landslide(ax, cmap, norm):
 
 
 def _bg_wildfire(ax, cmap, norm):
-    whp_path, _ = load_wildfire_rasters()
+    whp_path, _ = load_wildfire_rasters(extract=False)
     data, extent_img, _, _ = _warp_raster(whp_path, scale=4)
     ax.imshow(data, origin="upper", extent=extent_img, transform=PC,
               cmap=cmap, norm=norm, alpha=0.75,
@@ -366,7 +371,7 @@ def _bg_wind(ax, cmap, norm):
 
 
 def _bg_hail(ax, cmap, norm):
-    rate_path, _ = load_hail_rasters()
+    rate_path, _ = load_hail_rasters(extract=False)
     with rasterio.open(rate_path) as src:
         nodata = src.nodata
         transform, w, h = calculate_default_transform(
@@ -471,10 +476,6 @@ BG_FNS = {
 }
 
 
-# ------------------------------------------------------------------
-# HV grid base + hotspot overlays
-# ------------------------------------------------------------------
-
 def _draw_grid_base(ax):
     hv_subs, hv_lines = _hv_grid_4326()
     segs = _line_segments(hv_lines.geometry)
@@ -491,11 +492,11 @@ def _draw_grid_base(ax):
         )
 
 
-def _hot_generic(ax, p, cmap, norm):
+def _hot_generic(ax, p, cmap, norm, model_dir):
     """Generic hotspot draw for all hazards with a parquet file + quantile threshold."""
     key = p["key"]
-    sub_p  = HOTSPOTS_DIR / f"subs_{key}.parquet"
-    line_p = HOTSPOTS_DIR / f"lines_{key}.parquet"
+    sub_p  = model_dir / f"subs_{key}.parquet"
+    line_p = model_dir / f"lines_{key}.parquet"
     if not (sub_p.exists() and line_p.exists()):
         log.warning("hotspots missing for %s", key)
         return
@@ -507,7 +508,7 @@ def _hot_generic(ax, p, cmap, norm):
     segs = _line_segments(hot_lines.geometry)
     if segs:
         ax.add_collection(LineCollection(
-            segs, linewidths=1.0, colors="red", alpha=0.8,
+            segs, linewidths=1.0, colors=COLORS["vermillion"], alpha=0.8,
             transform=PC, zorder=5, rasterized=True,
         ))
     if len(hot_subs) > 0:
@@ -521,9 +522,9 @@ def _hot_generic(ax, p, cmap, norm):
         )
 
 
-def _hot_tornado(ax, p, cmap, norm):
-    sub_p  = HOTSPOTS_DIR / "subs_tornado.parquet"
-    line_p = HOTSPOTS_DIR / "lines_tornado.parquet"
+def _hot_tornado(ax, p, cmap, norm, model_dir):
+    sub_p  = model_dir / "subs_tornado.parquet"
+    line_p = model_dir / "lines_tornado.parquet"
     if not (sub_p.exists() and line_p.exists()):
         log.warning("tornado hotspots missing")
         return
@@ -535,7 +536,7 @@ def _hot_tornado(ax, p, cmap, norm):
     segs = _line_segments(hot_lines.geometry)
     if segs:
         ax.add_collection(LineCollection(
-            segs, linewidths=1.0, colors="red", alpha=0.8,
+            segs, linewidths=1.0, colors=COLORS["vermillion"], alpha=0.8,
             transform=PC, zorder=5, rasterized=True,
         ))
     for ef, color in zip([2, 3, 4, 5], EF_COLORS):
@@ -550,9 +551,9 @@ def _hot_tornado(ax, p, cmap, norm):
         )
 
 
-def _hot_fzg(ax, p, cmap, norm):
-    sub_p  = HOTSPOTS_DIR / "subs_fzg.parquet"
-    line_p = HOTSPOTS_DIR / "lines_fzg.parquet"
+def _hot_fzg(ax, p, cmap, norm, model_dir):
+    sub_p  = model_dir / "subs_fzg.parquet"
+    line_p = model_dir / "lines_fzg.parquet"
     if not (sub_p.exists() and line_p.exists()):
         log.warning("fzg hotspots missing")
         return
@@ -562,20 +563,20 @@ def _hot_fzg(ax, p, cmap, norm):
     segs = _line_segments(hot_lines.geometry)
     if segs:
         ax.add_collection(LineCollection(
-            segs, linewidths=0.8, colors="red", alpha=0.8,
+            segs, linewidths=0.8, colors=COLORS["vermillion"], alpha=0.8,
             transform=PC, zorder=5, rasterized=True,
         ))
     if len(hot_subs) > 0:
         ax.scatter(
             hot_subs.geometry.x, hot_subs.geometry.y,
-            s=10, c="red", marker="s",
+            s=10, c=COLORS["vermillion"], marker="s",
             edgecolors="black", linewidths=0.3, alpha=1.0,
             transform=PC, zorder=6, rasterized=True,
         )
 
 
-def _hot_geomag(ax, p, cmap, norm):
-    aff_p = HOTSPOTS_DIR / f"affected_subs_geomag_{GEOMAG_RP}yr.parquet"
+def _hot_geomag(ax, p, cmap, norm, model_dir):
+    aff_p = model_dir / f"affected_subs_geomag_{GEOMAG_RP}yr.parquet"
     if not aff_p.exists():
         log.warning("geomag affected subs missing")
         return
@@ -590,7 +591,7 @@ def _hot_geomag(ax, p, cmap, norm):
         return
     ax.scatter(
         hot.geometry.x, hot.geometry.y,
-        s=14, c="red", marker="s",
+        s=14, c=COLORS["vermillion"], marker="s",
         edgecolors="black", linewidths=0.3, alpha=1.0,
         transform=PC, zorder=6, rasterized=True,
     )
@@ -610,12 +611,9 @@ HOT_FNS = {
 }
 
 
-# ------------------------------------------------------------------
-# Chrome
-# ------------------------------------------------------------------
-
 def _setup_map(ax):
     ax.set_extent(EXTENT, crs=PC)
+    ax.set_aspect("equal", adjustable="box")
     ax.add_feature(cfeature.LAND,      facecolor="#f5f5f5", zorder=0)
     ax.add_feature(cfeature.OCEAN,     facecolor="#e6f2ff", zorder=0)
     ax.add_feature(cfeature.LAKES,     facecolor="#e6f2ff", zorder=0)
@@ -625,107 +623,84 @@ def _setup_map(ax):
 
 
 def _panel_titles(ax, idx, title, subtitle):
-    ax.text(0.0, 1.08, f"({PANEL_LABELS[idx]}) {title}",
-            fontsize=9, fontweight="bold",
-            transform=ax.transAxes, ha="left", va="bottom")
-    ax.text(0.0, 1.01, subtitle,
-            fontsize=7, style="italic",
-            transform=ax.transAxes, ha="left", va="bottom")
+    panel_label(ax, f"({PANEL_LABELS[idx]}) {title}")
 
 
-def _panel_legend(ax, key):
+def _exposure_legend(fig):
     handles = [
         Line2D([0], [0], color=LINE_C, linewidth=1.0, alpha=0.7,
                label=f"Lines ≥{int(HV_KV)} kV"),
         Line2D([0], [0], marker="o", ls="None", color="black",
                markersize=3, alpha=0.5, label=f"Subs ≥{int(HV_KV)} kV"),
-        Line2D([0], [0], color="red", linewidth=1.2, alpha=0.9,
-               label="Exposed lines"),
+        Line2D([0], [0], color=COLORS["vermillion"], linewidth=1.2, alpha=0.9,
+               label="Hotspot lines"),
     ]
-    if key == "tornado":
-        handles += [
-            Line2D([0], [0], marker="s", ls="None", color=c,
-                   markeredgecolor="black", markeredgewidth=0.3,
-                   markersize=4, label=f"Sub EF{ef}")
-            for c, ef in zip(EF_COLORS, [2, 3, 4, 5])
-        ]
-    elif key == "geomag":
-        handles.append(
-            Line2D([0], [0], marker="s", ls="None", color="red",
-                   markeredgecolor="black", markeredgewidth=0.3,
-                   markersize=4, label="Affected subs"),
-        )
-    else:
-        handles.append(
-            Line2D([0], [0], marker="s", ls="None", color="red",
-                   markeredgecolor="black", markeredgewidth=0.3,
-                   markersize=4, label="Exposed subs"),
-        )
-    ax.legend(
-        handles=handles, loc="lower left", frameon=False,
-        fontsize=6, handlelength=1.2, handletextpad=0.4,
-        labelspacing=0.3, borderpad=0.2,
-    )
+    handles.append(Line2D([], [], marker="s", ls="None", markerfacecolor="white",
+                          markeredgecolor="black", markersize=4, label="Hotspot substations"))
+    handles.extend(Line2D([], [], marker="s", ls="None", color=color,
+                          markeredgecolor="black", markersize=4, label=f"EF{ef}")
+                   for color, ef in zip(EF_COLORS, (2, 3, 4, 5)))
+    left = fig.axes[10].get_subplotspec().get_position(fig)
+    right = fig.axes[11].get_subplotspec().get_position(fig)
+    legend = figure_legend(fig, handles, ncol=2)
+    legend.set_loc("center")
+    legend.set_bbox_to_anchor(((left.x0 + right.x1) / 2, (left.y0 + left.y1) / 2))
 
 
 def _panel_cbar(ax, p, cmap, norm):
     sm = mpl.cm.ScalarMappable(norm=norm, cmap=cmap)
     sm.set_array([])
-    cax = inset_axes(
-        ax, width="35%", height="3.5%",
-        loc="lower right",
-        bbox_to_anchor=(-0.17, 0.09, 1, 1),
-        bbox_transform=ax.transAxes, borderpad=0,
-    )
+    bounds = ax.get_position()
+    cax = ax.figure.add_axes([bounds.x0 + bounds.width * 0.08, bounds.y0 - 0.017,
+                              bounds.width * 0.84, 0.006])
     cb = ax.figure.colorbar(sm, cax=cax, orientation="horizontal")
     cb.set_ticks(p["cb_ticks"])
     cb.set_ticklabels(p["cb_tlabs"])
-    cb.ax.set_title(p["cb_label"], fontsize=6.5, pad=2, loc="left")
-    cb.ax.tick_params(labelsize=6)
+    cb.set_label(p["cb_label"], fontsize=8, labelpad=1)
+    cb.ax.tick_params(labelsize=8, pad=1)
     cb.outline.set_visible(False)
 
 
-# ------------------------------------------------------------------
-# Main
-# ------------------------------------------------------------------
-
-def main():
-    apply_style()
-
+def _exposure_axes():
     fig, axes = plt.subplots(
-        5, 2, figsize=(7.5, 11.5),
+        4, 3, figsize=(FULL_WIDTH, 7.9),
         subplot_kw={"projection": PROJ},
         facecolor="white",
     )
-    for ax in axes.flat:
+    active = list(axes.flat[:10])
+    for ax in active:
         ax.set_rasterization_zorder(6.5)
-
-    plt.subplots_adjust(
+        ax.set_extent(EXTENT, crs=PC)
+        ax.set_aspect("equal", adjustable="box")
+    for index in (10, 11):
+        axes.flat[index].set_visible(False)
+    fig.subplots_adjust(
         left=0.03, right=0.98,
-        top=0.97, bottom=0.02,
-        wspace=0.05, hspace=0.18,
+        top=0.95, bottom=0.12,
+        wspace=0.12, hspace=0.8,
     )
+    return fig, active
 
-    for idx, (ax, p) in enumerate(zip(axes.flat, PANELS)):
+
+def main(*, model_dir: Path | None = None, output_dir: Path | None = None) -> int:
+    model_dir = HOTSPOTS_DIR if model_dir is None else Path(model_dir)
+    figure_dir = FIGURE_DIR if output_dir is None else Path(output_dir)
+    apply_style()
+    fig, axes = _exposure_axes()
+
+    for idx, (ax, p) in enumerate(zip(axes, PANELS)):
         cmap, norm = _panel_norm_cmap(p)
         _setup_map(ax)
         BG_FNS[p["key"]](ax, cmap, norm)
         _draw_grid_base(ax)
-        HOT_FNS[p["key"]](ax, p, cmap, norm)
+        HOT_FNS[p["key"]](ax, p, cmap, norm, model_dir)
+        ax.set_extent(EXTENT, crs=PC)
         _panel_titles(ax, idx, p["title"], p["subtitle"])
-        _panel_legend(ax, p["key"])
         _panel_cbar(ax, p, cmap, norm)
         log.info("panel (%s) %s rendered", PANEL_LABELS[idx], p["title"])
 
-    for ax in axes.flat:
-        ax.set_aspect("auto")
-
-    FIGURE_DIR.mkdir(parents=True, exist_ok=True)
-    pdf_out = FIGURE_DIR / "multihazard_combined.pdf"
-    png_out = FIGURE_DIR / "multihazard_combined.png"
-    fig.savefig(pdf_out, bbox_inches="tight", facecolor="white", dpi=300)
-    fig.savefig(png_out, dpi=300, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+    _exposure_legend(fig)
+    pdf_out, png_out = save_figure(fig, figure_dir / "multihazard_combined")
     log.info("wrote %s, %s", pdf_out.name, png_out.name)
     return 0
 

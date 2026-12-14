@@ -1,13 +1,14 @@
 # viz/spatial_ead.py
-# Role: single 5x2 figure of expected daily damage per asset across all hazards
+# Role: map conditional asset damage without annualizing scenario inputs
 # Author: Dennies Bor
-# Description: reads data/hotspots/{subs,lines}_edr.parquet and writes one
-#              spatial_ead.{pdf,png} sized for an A4-style page.
+# Description: reads classified asset results and writes spatial_damage.
+#              Each panel states its probability or scenario basis.
 
 from __future__ import annotations
 
 import string
 import sys
+from pathlib import Path
 
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
@@ -16,30 +17,38 @@ import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.collections import LineCollection
+from matplotlib.lines import Line2D
 
-from configs import FIGURE_DIR, HOTSPOTS_DIR, WGS84, apply_style, get_logger
-from utils import load_lines, load_subs
+from configs import FIGURE_DIR
+from configs import FULL_WIDTH
+from configs import HOTSPOTS_DIR
+from configs import WGS84
+from configs import apply_style
+from configs import get_logger
+from configs import figure_legend
+from configs import panel_label
+from configs import save_figure
+from utils import HAZARD_REGISTRY
+from utils import get_hazard_contract
+from utils import load_lines
+from utils import load_subs
 
-log = get_logger("viz_spatial_ead")
+log = get_logger("viz_spatial_edd")
 
 PROJ      = ccrs.LambertConformal(central_longitude=-97, central_latitude=38)
 PC        = ccrs.PlateCarree()
-EXTENT    = [-123, -66, 22, 50]
+EXTENT    = [-125, -66, 24, 50]
 
-HAZARDS = {
-    "earthquake": "Earthquake \n(475-yr RP)",
-    "flood":      "Flood \n(100-yr RP)",
-    "landslide":  "Landslide \n(USGS susceptibility)",
-    "wildfire":   "Wildfire \n(WHP index)",
-    "wind":       "Wind \n(100-yr RP)",
-    "hail":       "Hail \n(p95, in)",
-    "tornado":    "Tornado \n(EF2+/yr, 1996-2024)",
-    "fzg":        "Freezing rain + wind gust \n(50-yr RP)",
-    "lightning":  "Lightning \n(annual flash rate)",
-    "geomag":     "Geomagnetic \n(100-yr RP)",
-}
+HAZARDS = tuple(
+    hazard for hazard in HAZARD_REGISTRY if hazard != "geomag_250yr"
+)
 
-CMAP   = plt.cm.plasma
+
+def _hazard_title(hazard: str) -> str:
+    contract = get_hazard_contract(hazard)
+    return contract.display_name
+
+CMAP   = plt.cm.viridis
 HV_KV  = 345.0
 LABELS = list(string.ascii_lowercase)
 
@@ -63,8 +72,16 @@ def _global_norm(
     lines_edr: gpd.GeoDataFrame,
     hazards: list[str],
 ) -> mcolors.LogNorm:
-    cols_s = [f"ead_{h}" for h in hazards if f"ead_{h}" in subs_edr.columns]
-    cols_l = [f"ead_{h}" for h in hazards if f"ead_{h}" in lines_edr.columns]
+    cols_s = [
+        f"damage_{hazard}_usd"
+        for hazard in hazards
+        if f"damage_{hazard}_usd" in subs_edr.columns
+    ]
+    cols_l = [
+        f"damage_{hazard}_usd"
+        for hazard in hazards
+        if f"damage_{hazard}_usd" in lines_edr.columns
+    ]
     vals = np.concatenate([
         subs_edr[cols_s].values.ravel() if cols_s else np.array([]),
         lines_edr[cols_l].values.ravel() if cols_l else np.array([]),
@@ -72,7 +89,7 @@ def _global_norm(
     vals = vals[np.isfinite(vals) & (vals > 1.0)]
     vmin = 1.0
     vmax = np.percentile(vals, 99) if len(vals) else 1e5
-    log.info("global EAD colorscale: $%.2f -- $%.2f /day", vmin, vmax)
+    log.info("global conditional damage colorscale: $%.2f to $%.2f", vmin, vmax)
     return mcolors.LogNorm(vmin=vmin, vmax=vmax)
 
 
@@ -104,7 +121,7 @@ def _draw_panel(
         s=1.0, c="gray", alpha=0.15, linewidths=0, transform=PC, zorder=2, rasterized=True,
     )
 
-    col = f"ead_{h}"
+    col = f"damage_{h}_usd"
 
     if col in lines_edr.columns:
         l_sub = lines_edr[[col, "geometry"]].dropna(subset=[col])
@@ -128,31 +145,63 @@ def _draw_panel(
                 alpha=0.85, transform=PC, zorder=4, rasterized=True,    
             )
 
-    ax.text(0.52, 0.03, f"({label}) {title}",
-            fontsize=8.5, transform=ax.transAxes, ha="left", va="bottom")
+    panel_label(ax, f"({label}) {title}")
 
 
 def _add_colorbar(fig, norm: mcolors.LogNorm) -> None:
     sm = plt.cm.ScalarMappable(cmap=CMAP, norm=norm)
     sm.set_array([])
-    cax = fig.add_axes([0.20, 0.025, 0.6, 0.008])
-    cb  = fig.colorbar(sm, cax=cax, orientation="horizontal")
-    cb.set_ticks([1, 10, 100, 1_000, 10_000, 100_000])
-    cb.set_ticklabels(["$1", "$10", "$100", "$1K", "$10K", "$100K"])
-    cb.ax.set_title("Expected daily damage per asset ($/day)", fontsize=9, pad=3)
-    cb.ax.tick_params(labelsize=7.5)
+    height = fig.get_figheight()
+    cax = fig.add_axes([0.06, 0.58 / height, 0.50, 0.10 / height])
+    cb  = fig.colorbar(sm, cax=cax, orientation="horizontal", extend="both")
+    ticks = [(1, "$1"), (100, "$100"), (10_000, "$10K"),
+             (1_000_000, "$1M"), (100_000_000, "$100M")]
+    ticks = [(value, label) for value, label in ticks if norm.vmin <= value <= norm.vmax]
+    cb.set_ticks([value for value, _ in ticks])
+    cb.set_ticklabels([label for _, label in ticks])
+    cb.set_label("Conditional damage per asset [USD]")
+    cb.ax.tick_params(labelsize=10)
+    cb.ax.minorticks_off()
     cb.outline.set_visible(False)
 
 
-def main() -> int:
+def _damage_legend(fig) -> None:
+    handles = [
+        Line2D([], [], marker="s", ls="None", color="gray", markersize=4, label="Substations"),
+        Line2D([], [], color="gray", linewidth=1, label="Transmission lines"),
+    ]
+    legend = figure_legend(fig, handles, ncol=1)
+    legend.set_loc("center")
+    legend.set_bbox_to_anchor((0.79, 0.37 / fig.get_figheight()))
+    legend.set_title("Asset type", prop={"size": 10})
+
+
+def _damage_axes():
+    fig, axes = plt.subplots(
+        5, 2, figsize=(FULL_WIDTH, 11.2), facecolor="white",
+        subplot_kw={"projection": PROJ},
+    )
+    active = list(axes.flat)
+    for index, ax in enumerate(active):
+        ax.set_extent(EXTENT, crs=PC)
+        ax.set_aspect("equal", adjustable="box")
+        ax.set_anchor("E" if index % 2 == 0 else "W")
+    fig.subplots_adjust(left=0.03, right=0.98, top=1 - 0.35 / 11.2, bottom=0.8 / 11.2,
+                        wspace=0.06, hspace=0.14)
+    return fig, active
+
+
+def main(*, model_dir: Path | None = None, output_dir: Path | None = None) -> int:
+    model_dir = HOTSPOTS_DIR if model_dir is None else Path(model_dir)
+    figure_dir = FIGURE_DIR if output_dir is None else Path(output_dir)
     apply_style()
 
     for name in ("subs_edr.parquet", "lines_edr.parquet"):
-        if not (HOTSPOTS_DIR / name).exists():
+        if not (model_dir / name).exists():
             raise FileNotFoundError(f"{name} missing -- run scripts/fragility.py first")
 
-    subs_edr  = gpd.read_parquet(HOTSPOTS_DIR / "subs_edr.parquet").to_crs(WGS84)
-    lines_edr = gpd.read_parquet(HOTSPOTS_DIR / "lines_edr.parquet").to_crs(WGS84)
+    subs_edr  = gpd.read_parquet(model_dir / "subs_edr.parquet").to_crs(WGS84)
+    lines_edr = gpd.read_parquet(model_dir / "lines_edr.parquet").to_crs(WGS84)
 
     hv_subs, hv_lines = _hv_filter(load_subs(), load_lines())
     hv_geoms = hv_lines.geometry.dropna()
@@ -160,34 +209,21 @@ def main() -> int:
     hazards = list(HAZARDS)
     norm = _global_norm(subs_edr, lines_edr, hazards)
 
-    fig, axes = plt.subplots(
-        5, 2, figsize=(7.5, 11.8), facecolor="white",
-        subplot_kw={"projection": PROJ},
-    )
-    plt.subplots_adjust(
-        left=0.03, right=0.98,
-        top=0.98, bottom=0.06,
-        wspace=0.04, hspace=0.05,
-    )
+    fig, axes = _damage_axes()
 
-    for idx, (h, title) in enumerate(HAZARDS.items()):
+    for idx, hazard in enumerate(HAZARDS):
         _draw_panel(
-            axes.flat[idx], h, title, LABELS[idx],
+            axes[idx],
+            hazard,
+            _hazard_title(hazard),
+            LABELS[idx],
             subs_edr, lines_edr, hv_geoms, hv_subs, norm,
         )
-        log.info("panel (%s) %s rendered", LABELS[idx], h)
-        
-    for ax in axes.flat:
-        ax.set_aspect("auto")
-
+        log.info("panel (%s) %s rendered", LABELS[idx], hazard)
     _add_colorbar(fig, norm)
+    _damage_legend(fig)
 
-    FIGURE_DIR.mkdir(parents=True, exist_ok=True)
-    pdf_out = FIGURE_DIR / "spatial_ead.pdf"
-    png_out = FIGURE_DIR / "spatial_ead.png"
-    fig.savefig(pdf_out, bbox_inches="tight", facecolor="white")
-    fig.savefig(png_out, dpi=300, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+    pdf_out, png_out = save_figure(fig, figure_dir / "spatial_damage")
     log.info("wrote %s, %s", pdf_out.name, png_out.name)
 
     return 0

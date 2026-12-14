@@ -52,6 +52,36 @@ python run_pipeline.py --force  # recompute everything
 
 Individual scripts under `scripts/` each accept `--force` if you need to rerun a single step.
 
+Costs accept `--output-dir`. Fragility and economics accept `--hotspots-dir`,
+which selects both their inputs and outputs. These options support a separate
+run without replacing existing outputs. Missing inputs cause
+an error, not a fallback to live files. The validation exporter accepts
+`--model-dir` and `--output` for the same purpose.
+
+Risk contract 2.2.0 preserves missing annual rates as null and reports coverage
+for annualized proxies independently of conditional damage. Invalid supplied
+rates are rejected. Hail uses the sampled rate for substations and the mean
+sampled node rate for lines, paired with the existing mean node maximum
+intensity. This line statistic is not a rate of unique events crossing a line.
+Hail and tornado results remain proxies, outside full AAL and EDD totals.
+
+Economics requires population for every affected substation and positive
+population totals. Missing service areas stop the calculation. Other economic
+fields retain supplied zeros only when both source and tile totals are zero.
+Missing, nonfinite, or negative economic values are rejected before aggregation.
+
+`python -m preprocess.allocate_population` allocates population to the
+exact network. It supports area allocation and a binary developed land mask.
+Coincident site sharing, unsupported mask zones, and absent source geography
+have explicit policies. Each source ZCTA total is conserved. An optional Census
+2020 population table replaces imported population joins by matching ZCTA code.
+
+Economics accepts `--population-file` and a separate `--output-dir`. Its default
+missing population policy is an error. The explicit
+`--missing-population-policy propagate_null` option retains null complete loss
+estimates and reports covered population, covered losses, and asset coverage
+separately. These covered subtotals do not establish complete economic estimates.
+
 ### 3. Figures
 
 ```bash
@@ -60,15 +90,27 @@ python run_viz.py
 
 This produces all paper figures in `figures/`.
 
+To render another set of results without replacing its inputs:
+
+```bash
+python run_viz.py --hotspots-dir PATH --economics-dir PATH \
+  --population-file PATH --output-dir figures
+```
+
+`--population-file` selects the allocation table and its adjacent
+`service_areas.parquet`. `--only` accepts one or more figure names, for example
+`loss_metrics` or `io_sector_loss_dodged`. Incomplete economic estimates are
+labeled covered subtotals. Unknown populations remain unknown in the maps.
+
 Key outputs:
 
 | File | Description |
 |------|-------------|
 | `network_assets.pdf` | HV transmission network by voltage class |
-| `multihazard_exposure.pdf` | 5x2 panel, all 10 hazard exposure maps |
-| `spatial_ead.pdf` | 5x2 panel, per-asset expected daily damage across hazards |
+| `multihazard_combined.pdf` | 5x2 panel, all 10 hazard exposure maps |
+| `spatial_damage.pdf` | 5x2 panel, conditional asset damage with the basis stated per hazard |
 | `fragility_curves.pdf` | Lognormal fragility curves by asset type |
-| `ead_by_hazard.pdf` | EAD ranked by hazard |
+| `loss_metrics_by_hazard.pdf` | Curve-based EDD with coverage, proxies, and scenario damage in separate panels |
 | `io_sector_loss_dodged.pdf` | Sectoral economic loss by hazard |
 | `pop_choropleth.pdf` | Grid-served population by substation service area |
 
@@ -76,7 +118,7 @@ Key outputs:
 
 ## Derived data archive
 
-The processed and derived datasets required to reproduce all figures are archived on Zenodo:
+The published processed and derived datasets are archived on Zenodo:
 
 > Bor, D. K., Oughton, E. J., & Weigel, R. (2026). *A Comparative Multi-Hazard Risk Assessment of the US High-Voltage Transmission Network* [Data set]. Zenodo. https://doi.org/10.5281/zenodo.20331026
 
@@ -85,6 +127,10 @@ Download and unpack into the repo root before running `run_viz.py`:
 ```bash
 tar --zstd -xf multi_hazard_data.tar.zst
 ```
+
+The published archive uses the legacy loss schema. Classified loss figures
+require outputs from the current analysis code. Legacy scenario values must
+not be relabeled as annual loss.
 
 ---
 

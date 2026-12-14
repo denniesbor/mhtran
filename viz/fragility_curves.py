@@ -7,21 +7,30 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.stats import norm
+from matplotlib.lines import Line2D
 
-from configs import FIGURE_DIR, apply_style, get_logger
+from configs import FIGURE_DIR
+from configs import FULL_WIDTH
+from configs import ORDERED_COLORS
+from configs import apply_style
+from configs import figure_legend
+from configs import get_logger
+from configs import panel_label
+from configs import save_figure
 from utils import FRAGILITY
 
 log = get_logger("viz_fragility_curves")
 
 DS_COLORS = {
-    "Slight":    "#92C5DE",
-    "Moderate":  "#4393C3",
-    "Extensive": "#2166AC",
-    "Complete":  "#053061",
+    "Slight": ORDERED_COLORS[0],
+    "Moderate": ORDERED_COLORS[1],
+    "Extensive": ORDERED_COLORS[2],
+    "Complete": ORDERED_COLORS[3],
 }
 
 HAZARDS = [
@@ -38,10 +47,11 @@ HAZARDS = [
 PANEL_LABELS = list("abcdefgh")
 
 
-def main() -> int:
+def main(*, output_dir: Path | None = None) -> int:
+    figure_dir = FIGURE_DIR if output_dir is None else Path(output_dir)
     apply_style()
 
-    fig, axes = plt.subplots(4, 2, figsize=(7.5, 10), facecolor="white")
+    fig, axes = plt.subplots(4, 2, figsize=(FULL_WIDTH, 7.8), facecolor="white")
     axes = axes.flatten()
     
     for ax in axes:
@@ -56,7 +66,7 @@ def main() -> int:
             continue
 
         for i, ds in enumerate(frag["states"]):
-            color = DS_COLORS.get(ds, "#053061")
+            color = DS_COLORS[ds]
             y = norm.cdf(np.log(np.maximum(x, 1e-9) / frag["theta"][i]) / frag["beta"][i])
             ax.plot(x, y, color=color, linewidth=1.2, label=ds)
             ax.axvline(frag["theta"][i], color=color, linewidth=0.6,
@@ -64,29 +74,20 @@ def main() -> int:
 
         ax.set_xlim(x[0], x[-1])
         ax.set_ylim(0, 1.02)
-        ax.set_xlabel(im_label, fontsize=9)
-        ax.set_ylabel(r"P(DS $\geq$ ds | IM)", fontsize=9)
-        ax.tick_params(labelsize=8)
+        ax.set_xlabel(im_label.replace("(", "[").replace(")", "]"), fontsize=10)
+        ax.set_ylabel(r"P(DS $\geq$ ds | IM)", fontsize=10)
+        ax.tick_params(labelsize=9)
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
         ax.grid(True, axis="y", linestyle=":", linewidth=0.6, alpha=0.7)
 
-        ax.text(0.0, 1.08, f"({PANEL_LABELS[idx]}) {hazard_name}",
-                fontsize=11, transform=ax.transAxes, ha="left", va="bottom")
-        # ax.text(0.0, 1.02, "Substations $>$345 kV",
-        #         fontsize=9, transform=ax.transAxes, ha="left", va="bottom")
+        panel_label(ax, f"({PANEL_LABELS[idx]}) {hazard_name}")
 
-        ax.legend(loc="lower right", frameon=False,
-                  fontsize=8, handlelength=1.8, labelspacing=0.3)
-
-    plt.tight_layout(h_pad=1.4, w_pad=1.0)
-
-    FIGURE_DIR.mkdir(parents=True, exist_ok=True)
-    pdf_out = FIGURE_DIR / "fragility_curves.pdf"
-    png_out = FIGURE_DIR / "fragility_curves.png"
-    plt.savefig(pdf_out, bbox_inches="tight", facecolor="white")
-    plt.savefig(png_out, dpi=300, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
+    handles = [Line2D([], [], color=color, label=state) for state, color in DS_COLORS.items()]
+    handles.append(Line2D([], [], color="gray", ls="--", label="Median capacity"))
+    figure_legend(fig, handles, ncol=3)
+    fig.tight_layout(h_pad=1.6, w_pad=0.8, rect=(0, 0.07, 1, 1))
+    pdf_out, png_out = save_figure(fig, figure_dir / "fragility_curves")
 
     log.info("wrote %s, %s", pdf_out.name, png_out.name)
     return 0

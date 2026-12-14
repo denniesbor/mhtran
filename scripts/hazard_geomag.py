@@ -17,14 +17,26 @@ import argparse
 import sys
 from pathlib import Path
 
-import geopandas as gpd
-import numpy as np
 import pandas as pd
 
-from configs import GEOMAG_RP_DIR, HOTSPOTS_DIR, get_logger
-from utils import load_subs
+from configs import GEOMAG_RP_DIR, HOTSPOTS_DIR, NETWORK_DIR, get_logger
+from utils import ArtifactSet, atomic_write_parquet, load_subs
 
 log = get_logger("hazard_geomag")
+
+
+def _output_path(rp: int) -> Path:
+    return HOTSPOTS_DIR / f"affected_subs_geomag_{rp}yr.parquet"
+
+
+def _artifacts(rp: int) -> ArtifactSet:
+    return ArtifactSet.for_module(
+        __file__,
+        outputs=(_output_path(rp),),
+        dependencies=(NETWORK_DIR, GEOMAG_RP_DIR[rp]),
+        parameters={"return_period": rp},
+        variant=f"{rp}yr",
+    )
 
 
 def _load_cswim_failures(rp: int) -> pd.DataFrame:
@@ -54,13 +66,14 @@ def _aggregate(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def main(*, rp: int = 100, force: bool = False) -> int:
-    out_path = HOTSPOTS_DIR / f"affected_subs_geomag_{rp}yr.parquet"
-    if not force and out_path.exists():
-        log.info("output exists; use --force to recompute")
-        return 0
-
     if rp not in GEOMAG_RP_DIR:
         raise ValueError(f"rp must be one of {list(GEOMAG_RP_DIR)}")
+
+    out_path = _output_path(rp)
+    artifacts = _artifacts(rp)
+    if not force and artifacts.is_current():
+        log.info("output current from dependency manifest")
+        return 0
 
     df = _load_cswim_failures(rp)
     stats = _aggregate(df)
@@ -75,7 +88,8 @@ def main(*, rp: int = 100, force: bool = False) -> int:
     )
 
     HOTSPOTS_DIR.mkdir(parents=True, exist_ok=True)
-    affected.to_parquet(out_path)
+    atomic_write_parquet(affected, out_path)
+    artifacts.write_manifest()
 
     log.info(
         "rp=%d: %d substations exposed  (mean_failure_prob mean=%.4f, max=%.4f)",

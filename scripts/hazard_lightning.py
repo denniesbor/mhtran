@@ -14,8 +14,12 @@ import rasterio
 import xarray as xr
 from rasterio.transform import from_origin
 
-from configs import HOTSPOTS_DIR, WGS84, get_logger
+from configs import HAZARDS_DIR, HOTSPOTS_DIR, NETWORK_DIR, WGS84, get_logger
 from utils import (
+    DAYS_PER_YEAR,
+    ArtifactSet,
+    atomic_output_path,
+    atomic_write_parquet,
     aggregate_to_lines,
     load_lightning_climo,
     load_lines,
@@ -33,6 +37,15 @@ RASTER_OUT = HOTSPOTS_DIR / "lightning_annual_rate_4326.tif"
 LTNG_VAR = "HRMC_COM_FR"
 LTNG_COL = "ltng_rate"
 LTNG_NODATA = -9999.0
+
+
+def _artifacts() -> ArtifactSet:
+    return ArtifactSet.for_module(
+        __file__,
+        outputs=(SUBS_OUT, LINES_OUT, RASTER_OUT),
+        dependencies=(NETWORK_DIR, HAZARDS_DIR / "lightning"),
+        parameters={"days_per_year": DAYS_PER_YEAR},
+    )
 
 
 def _coord_name(obj, names: tuple[str, ...]) -> str:
@@ -58,7 +71,9 @@ def _mask_fill_values(da: xr.DataArray) -> xr.DataArray:
 def _annual_flash_rate(ds: xr.Dataset) -> xr.DataArray:
     """Return annual flashes/km2/yr from monthly count/km2/day climatology."""
     if LTNG_VAR not in ds.data_vars:
-        raise ValueError(f"{LTNG_VAR} not found; available: {list(ds.data_vars)}")
+        raise ValueError(
+            f"{LTNG_VAR} not found, available variables: {list(ds.data_vars)}"
+        )
 
     da = _mask_fill_values(ds[LTNG_VAR])
     lat_name = _coord_name(da, ("lat", "latitude", "Latitude", "LAT"))
@@ -67,7 +82,7 @@ def _annual_flash_rate(ds: xr.Dataset) -> xr.DataArray:
     if "Month" not in da.dims:
         raise ValueError(f"{LTNG_VAR} missing Month dimension")
 
-    da = da.mean(dim="Month", skipna=True) * 365.0
+    da = da.mean(dim="Month", skipna=True) * DAYS_PER_YEAR
 
     extra_dims = [d for d in da.dims if d not in {lat_name, lon_name}]
     if extra_dims:
@@ -110,12 +125,8 @@ def _raster_grid(da: xr.DataArray):
     return data, transform
 
 
-def _write_lightning_raster(force: bool = False) -> None:
+def _write_lightning_raster() -> None:
     """Write annual lightning flash-rate GeoTIFF used by sampling and viz."""
-    if RASTER_OUT.exists() and not force:
-        log.info("lightning raster exists; use --force to rebuild")
-        return
-
     ds = xr.open_dataset(load_lightning_climo(), decode_times=False)
     da = _annual_flash_rate(ds)
     data, transform = _raster_grid(da)
@@ -123,23 +134,24 @@ def _write_lightning_raster(force: bool = False) -> None:
     HOTSPOTS_DIR.mkdir(parents=True, exist_ok=True)
 
     out = np.where(np.isfinite(data), data, LTNG_NODATA).astype("float32")
-    with rasterio.open(
-        RASTER_OUT,
-        "w",
-        driver="GTiff",
-        height=out.shape[0],
-        width=out.shape[1],
-        count=1,
-        dtype="float32",
-        crs=WGS84,
-        transform=transform,
-        nodata=LTNG_NODATA,
-        compress="deflate",
-    ) as dst:
-        dst.write(out, 1)
+    with atomic_output_path(RASTER_OUT) as temporary_path:
+        with rasterio.open(
+            temporary_path,
+            "w",
+            driver="GTiff",
+            height=out.shape[0],
+            width=out.shape[1],
+            count=1,
+            dtype="float32",
+            crs=WGS84,
+            transform=transform,
+            nodata=LTNG_NODATA,
+            compress="deflate",
+        ) as dst:
+            dst.write(out, 1)
 
     log.info(
-        "wrote %s; range %.3f - %.3f flashes/km2/yr",
+        "wrote %s, range %.3f to %.3f flashes/km2/yr",
         RASTER_OUT.name,
         float(np.nanmin(data)),
         float(np.nanmax(data)),
@@ -147,11 +159,12 @@ def _write_lightning_raster(force: bool = False) -> None:
 
 
 def main(*, force: bool = False) -> int:
-    if not force and SUBS_OUT.exists() and LINES_OUT.exists() and RASTER_OUT.exists():
-        log.info("outputs exist; use --force to recompute")
+    artifacts = _artifacts()
+    if not force and artifacts.is_current():
+        log.info("outputs current from dependency manifest")
         return 0
 
-    _write_lightning_raster(force=force)
+    _write_lightning_raster()
 
     subs = load_subs().to_crs(WGS84)
     nodes = load_nodes().to_crs(WGS84)
@@ -179,8 +192,9 @@ def main(*, force: bool = False) -> int:
     lines_ltng = lines_ltng.join(line_ltng, on="line_id")
 
     HOTSPOTS_DIR.mkdir(parents=True, exist_ok=True)
-    subs_ltng.to_parquet(SUBS_OUT)
-    lines_ltng.to_parquet(LINES_OUT)
+    atomic_write_parquet(subs_ltng, SUBS_OUT)
+    atomic_write_parquet(lines_ltng, LINES_OUT)
+    artifacts.write_manifest()
 
     p95_sub = subs_ltng[LTNG_COL].quantile(0.95)
     p95_line = lines_ltng["ltng_p95"].quantile(0.95)
@@ -191,7 +205,7 @@ def main(*, force: bool = False) -> int:
         subs_ltng[LTNG_COL].max(),
     )
     log.info(
-        "sub hotspots: %d (>=%.3f); line hotspots: %d (>=%.3f)",
+        "sub hotspots: %d (>=%.3f), line hotspots: %d (>=%.3f)",
         int((subs_ltng[LTNG_COL] >= p95_sub).sum()),
         p95_sub,
         int((lines_ltng["ltng_p95"] >= p95_line).sum()),

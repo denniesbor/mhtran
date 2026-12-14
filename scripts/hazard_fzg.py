@@ -20,9 +20,17 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from configs import HOTSPOTS_DIR, get_logger, NAME_TO_USPS
+from configs import (
+    FREEZING_RAIN_DIR,
+    HOTSPOTS_DIR,
+    NAME_TO_USPS,
+    NETWORK_DIR,
+    US_GEO_DIR,
+    get_logger,
+)
 from utils import (
-    aggregate_to_lines,
+    ArtifactSet,
+    atomic_write_parquet,
     load_fzg_atlas,
     load_lines,
     load_nodes,
@@ -34,6 +42,14 @@ log = get_logger("hazard_fzg")
 
 SUBS_OUT = HOTSPOTS_DIR / "subs_fzg.parquet"
 LINES_OUT = HOTSPOTS_DIR / "lines_fzg.parquet"
+
+
+def _artifacts() -> ArtifactSet:
+    return ArtifactSet.for_module(
+        __file__,
+        outputs=(SUBS_OUT, LINES_OUT),
+        dependencies=(NETWORK_DIR, FREEZING_RAIN_DIR, US_GEO_DIR),
+    )
 
 
 def load_state_hazard() -> gpd.GeoDataFrame:
@@ -54,8 +70,9 @@ def load_state_hazard() -> gpd.GeoDataFrame:
 
 
 def main(*, force: bool = False) -> int:
-    if not force and SUBS_OUT.exists() and LINES_OUT.exists():
-        log.info("outputs exist; use --force to recompute")
+    artifacts = _artifacts()
+    if not force and artifacts.is_current():
+        log.info("outputs current from dependency manifest")
         return 0
 
     states_fz = load_state_hazard()
@@ -93,8 +110,9 @@ def main(*, force: bool = False) -> int:
     lines_fzg = lines_fzg.join(line_fzg, on="line_id")
 
     HOTSPOTS_DIR.mkdir(parents=True, exist_ok=True)
-    subs_fzg.to_parquet(SUBS_OUT)
-    lines_fzg.to_parquet(LINES_OUT)
+    atomic_write_parquet(subs_fzg, SUBS_OUT)
+    atomic_write_parquet(lines_fzg, LINES_OUT)
+    artifacts.write_manifest()
 
     # summary (categorical SPI thresholds, not percentile-based, since SPI is discrete 0-5)
     sub_exp = int((subs_fzg["SPI_50RP"] >= 4).sum())
