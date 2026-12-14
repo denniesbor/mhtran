@@ -8,7 +8,7 @@ We use the transmission network, geomagnetic storm scenarios, and economic input
 
 ## Hazard layers
 
-Download [the processed data from Zenodo](https://doi.org/10.5281/zenodo.20331026) and [unpack the files](#derived-data-archive). The network files are in `data/network/` (`subs.parquet`, `lines.parquet`, and `nodes.parquet`). The tables below are in `data/hotspots/`.
+For all ten hazard layers, download [`mhtran_v2_results.tar.zst` from Zenodo](https://zenodo.org/records/25211565/files/mhtran_v2_results.tar.zst?download=1) and [unpack the results](#data-release). The network files are in `data/network/` (`subs.parquet`, `lines.parquet`, and `nodes.parquet`). Open the GeoParquet files below in `data/hotspots/`.
 
 | Hazard | Substations | Transmission lines |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ Download [the processed data from Zenodo](https://doi.org/10.5281/zenodo.2033102
 | Freezing rain and wind gusts | `subs_fzg.parquet` | `lines_fzg.parquet` |
 | Geomagnetic disturbance | `affected_subs_geomag_100yr.parquet` and `affected_subs_geomag_250yr.parquet` | Substation results only |
 
-The 100-year and 250-year return periods refer to the geomagnetic hazard. Each file reports the probability of substation failure given that storm scenario.
+The 100-year and 250-year return periods refer to the geomagnetic storm. Use `SS_ID` to match substations across layers and `mean_failure_prob` for the probability of failure given that storm.
 
 ---
 
@@ -135,21 +135,30 @@ Key outputs:
 
 ---
 
-## Derived data archive
+<a id="derived-data-archive"></a>
 
-The published processed and derived datasets are archived on Zenodo:
+## Data release
 
-> Bor, D. K., Oughton, E. J., & Weigel, R. (2026). *A Comparative Multi-Hazard Risk Assessment of the US High-Voltage Transmission Network* [Data set]. Zenodo. https://doi.org/10.5281/zenodo.20331026
+Bor, D., Oughton, E., & Weigel, R. (2026). [*A Comparative Multi-Hazard Risk Assessment of the US High-Voltage Transmission Network* (v2)](https://doi.org/10.5281/zenodo.25211565) [Data set]. Zenodo.
 
-Download and unpack into the repo root before running `run_viz.py`:
+[MHTran v2 on Zenodo](https://zenodo.org/records/25211565) includes the network, hazard layers, damage estimates and daily economic losses for ten sectors. We estimated how many people each substation serves using two methods. We distributed the 2020 Census population within each ZIP Code Tabulation Area by area and by developed land.
+
+To plot the results, download `mhtran_v2_results.tar.zst` into a clean copy of the repository. After [setup](#setup), run the following commands from the project root.
 
 ```bash
-tar --zstd -xf multi_hazard_data.tar.zst
+tar --zstd -xf mhtran_v2_results.tar.zst
+for method in area developed_mask; do
+  python run_viz.py --only loss_metrics io_sector_loss_dodged \
+    --hotspots-dir data/hotspots --economics-dir data/economics/$method \
+    --output-dir figures/$method
+done
 ```
 
-The published archive uses the legacy loss schema. Classified loss figures
-require outputs from the current analysis code. Legacy scenario values must
-not be relabeled as annual loss.
+To repeat the population and economic calculations, also download `mhtran_v2_inputs.tar.zst` and follow [the data guide](https://zenodo.org/records/25211565/files/MHTran_v2_README.md). The full set of maps requires the [original hazard data](#data-dependencies).
+
+Coverage varies by hazard. We report average annual losses for earthquakes and floods separately because the curves do not cover every asset. In `edr_scalars.parquet`, check `result_kind` and the coverage fractions before comparing losses. For freezing rain with wind gusts and both geomagnetic storms, we report economic subtotals for substations with population data.
+
+[Version 1](https://doi.org/10.5281/zenodo.20331026) contains the earlier scenario estimates.
 
 ---
 
@@ -182,19 +191,20 @@ All other hazard rasters and shapefiles are downloaded by the `preprocess/dl_*.p
 
 ## Citation
 
-If you use this code, please cite the companion paper (forthcoming) and the upstream data sources listed above.
+If you use the [version 2 data](https://doi.org/10.5281/zenodo.25211565), please cite the dataset and the sources you used.
 
 ### BibTeX
 
 ```bibtex
-@misc{oughton_2026_20331026,
-  author    = {Bor, Dennies K. and Oughton, Edward J. and Weigel, Robert},
+@misc{bor_2026_25211565,
+  author    = {Bor, Dennies and Oughton, Edward and Weigel, Robert},
   title     = {A Comparative Multi-Hazard Risk Assessment of the {US} High-Voltage Transmission Network},
-  month     = may,
+  month     = dec,
   year      = {2026},
+  version   = {v2},
   publisher = {Zenodo},
-  doi       = {10.5281/zenodo.20331026},
-  url       = {https://doi.org/10.5281/zenodo.20331026},
+  doi       = {10.5281/zenodo.25211565},
+  url       = {https://doi.org/10.5281/zenodo.25211565},
 }
 
 @article{oughton2026risks,
